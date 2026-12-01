@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.address.InvalidAddressException;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.protocol.SigHash;
+import com.sparrowwallet.drongo.protocol.TransactionWitness;
 import com.sparrowwallet.drongo.psbt.PSBT;
 import com.sparrowwallet.drongo.psbt.PSBTInput;
 import org.junit.jupiter.api.Assertions;
@@ -285,5 +286,59 @@ public class Bip322Test {
         String signature1 = "smpBQBIMEUCIQDQoXvGKLH58exuujBOta+7+GN7vi0lKwiQxzBpuNuXuAIgIE0XYQlFDOfxbegGYYzlf+tqegleAKE6SXYIa1U+uCcBRzBEAiATegywVl6GWrG9jJuPpNwtgHKyVYCX2yfuSSDRFATAaQIgTLlU6reLQsSIrQSF21z3PtUO2yAUseUWGZqRUIE7VKoBSDBFAiEAgxtpidsU0Z4u/+5RB9cyeQtoCW5NcreLJmWXZ8kXCZMCIBR1sXoEinhZE4CF9P9STGIcMvCuZjY6F5F0XTVLj9SjAWlTIQP3dyWvTZjUENWJowMWBsQrrXCUs20Gu5YF79CG5Ga0XSEDwqI5GVBOuFkFzQOGH5eTExSAj2Z/LDV/hbcvAPQdlJMhA17FuuJd+4wGuj+ZbVxEsFapTKAOwyhfw9qpch52JKxbU64=";
 
         Assertions.assertThrows(IllegalArgumentException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2TR, address, message1, signature1));
+    }
+
+    private static String witnessSignature(byte[]... pushes) {
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        baos.write(pushes.length);
+        for(byte[] push : pushes) {
+            baos.write(push.length);
+            baos.writeBytes(push);
+        }
+        return Base64.getEncoder().encodeToString(baos.toByteArray());
+    }
+
+    private static byte[][] witnessPushes(String signatureBase64) {
+        return new TransactionWitness(null, Base64.getDecoder().decode(signatureBase64), 0).getPushes().toArray(new byte[0][]);
+    }
+
+    @Test
+    public void verifyMessageBip322RejectsInvalidWitnessStructureP2WPKH() throws InvalidAddressException, SignatureException {
+        Address address = Address.fromString("bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l");
+        String signature = "AkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=";
+        Assertions.assertTrue(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, "Hello World", signature));
+
+        byte[][] pushes = witnessPushes(signature);
+
+        //An additional witness element
+        Assertions.assertFalse(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, "Hello World", witnessSignature(pushes[0], pushes[1], new byte[] {1})));
+
+        //Bytes remaining after the witness
+        byte[] trailing = Arrays.copyOf(Base64.getDecoder().decode(signature), Base64.getDecoder().decode(signature).length + 1);
+        Assertions.assertFalse(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, "Hello World", Base64.getEncoder().encodeToString(trailing)));
+
+        //A high S signature is still a valid signature of the message, but is not allowed
+        byte[] derWithSigHash = pushes[0];
+        ECDSASignature ecdsa = ECDSASignature.decodeFromDER(Arrays.copyOf(derWithSigHash, derWithSigHash.length - 1));
+        byte[] highS = new ECDSASignature(ecdsa.r, ECKey.CURVE_ORDER.subtract(ecdsa.s)).encodeToDER();
+        byte[] highSWithSigHash = Arrays.copyOf(highS, highS.length + 1);
+        highSWithSigHash[highS.length] = SigHash.ALL.byteValue();
+        Assertions.assertFalse(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, "Hello World", witnessSignature(highSWithSigHash, pushes[1])));
+    }
+
+    @Test
+    public void verifyMessageBip322RejectsInvalidWitnessStructureP2TR() throws InvalidAddressException, SignatureException {
+        Address address = Address.fromString("bc1pss0zhytly75awhm6x2hhvd5lnzv3vssgrf9axfheq8ldyzn88ges79fler");
+        String signature = "AUCJYOwOjxYAvatTAGYaVlNXBVyFuc4MwNQkOuK2tl8xhfKDONd0NjfYyNSYcRqeCp8hsAnCEPHAVEkO9h6vbQ/R";
+        Assertions.assertTrue(Bip322.verifyMessageBip322(ScriptType.P2TR, address, "No prefix fallback", signature));
+
+        byte[][] pushes = witnessPushes(signature);
+
+        //An additional witness element
+        Assertions.assertFalse(Bip322.verifyMessageBip322(ScriptType.P2TR, address, "No prefix fallback", witnessSignature(pushes[0], new byte[] {1})));
+
+        //Bytes remaining after the witness
+        byte[] encoded = Base64.getDecoder().decode(signature);
+        Assertions.assertFalse(Bip322.verifyMessageBip322(ScriptType.P2TR, address, "No prefix fallback", Base64.getEncoder().encodeToString(Arrays.copyOf(encoded, encoded.length + 1))));
     }
 }
