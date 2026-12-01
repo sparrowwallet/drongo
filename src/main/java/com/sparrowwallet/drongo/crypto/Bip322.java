@@ -149,10 +149,26 @@ public class Bip322 {
             throw new SignatureException("BIP322 simple signature contains no transaction signatures.");
         }
 
+        //The witness must consume the whole signature, with no trailing bytes
+        if(witness.toByteArray().length != signatureEncoded.length) {
+            return false;
+        }
+
+        //A simple signature witness has exactly two elements for P2WPKH and one for P2TR
+        if(witness.getPushCount() > (scriptType == ScriptType.P2WPKH ? 2 : 1)) {
+            return false;
+        }
+
         if(scriptType == ScriptType.P2WPKH) {
-            signature = witness.getSignatures().getFirst();
             if(witness.getPushes().size() <= 1) {
                 throw new SignatureException("BIP322 simple signature for P2WPKH script type does not contain a pubkey.");
+            }
+
+            //The first element must be a strict DER, low S ECDSA signature
+            try {
+                signature = ECDSASignature.decodeFromBitcoin(witness.getPushes().getFirst(), true, true);
+            } catch(Exception e) {
+                return false;
             }
             pubKey = ECKey.fromPublicOnly(witness.getPushes().get(1));
 
@@ -160,7 +176,12 @@ public class Bip322 {
                 throw new SignatureException("Provided address does not match pubkey in signature");
             }
         } else if(scriptType == ScriptType.P2TR) {
-            signature = witness.getSignatures().getFirst();
+            //The only element must be a Schnorr signature
+            try {
+                signature = SchnorrSignature.decodeFromBitcoin(witness.getPushes().getFirst());
+            } catch(Exception e) {
+                return false;
+            }
             pubKey = P2TR.getPublicKeyFromScript(address.getOutputScript());
         } else {
             throw new SignatureException(scriptType + " addresses are not supported");
