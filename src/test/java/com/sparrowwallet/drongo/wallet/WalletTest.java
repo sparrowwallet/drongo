@@ -68,6 +68,41 @@ public class WalletTest {
     }
 
     @Test
+    public void walletTxoMatchesInputsAndOutputsByOutpoint() throws MnemonicException {
+        DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, wallet.getScriptType().getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+        WalletNode receiveNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        WalletNode changeNode = wallet.getNode(KeyPurpose.CHANGE).getChildren().iterator().next();
+
+        Transaction funding = new Transaction();
+        funding.addOutput(10_000, receiveNode.getOutputScript());
+        funding.addOutput(20_000, changeNode.getOutputScript());
+        funding.addOutput(30_000, receiveNode.getOutputScript());
+        Sha256Hash fundingTxid = funding.getTxId();
+
+        Sha256Hash spendHash = Sha256Hash.wrap("2222222222222222222222222222222222222222222222222222222222222222");
+        BlockTransactionHashIndex spentBy = new BlockTransactionHashIndex(spendHash, 0, null, null, 0, 10_000);
+        receiveNode.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(fundingTxid, 100, null, null, 0, 10_000, spentBy)));
+        changeNode.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(fundingTxid, 100, null, null, 1, 20_000)));
+
+        //The third output pays to a wallet address but is not recorded as a wallet txo
+        Assertions.assertTrue(wallet.isWalletTxo(funding.getOutputs().get(0)));
+        Assertions.assertTrue(wallet.isWalletTxo(funding.getOutputs().get(1)));
+        Assertions.assertFalse(wallet.isWalletTxo(funding.getOutputs().get(2)));
+
+        Transaction spending = new Transaction();
+        Script emptyScript = new Script(new byte[0]);
+        Assertions.assertTrue(wallet.isWalletTxo(spending.addInput(fundingTxid, 0, emptyScript)));
+        Assertions.assertTrue(wallet.isWalletTxo(spending.addInput(fundingTxid, 1, emptyScript)));
+        Assertions.assertFalse(wallet.isWalletTxo(spending.addInput(fundingTxid, 2, emptyScript)));
+        Assertions.assertFalse(wallet.isWalletTxo(spending.addInput(spendHash, 0, emptyScript)));
+    }
+
+    @Test
     public void encryptTest() throws MnemonicException {
         String words = "absent essay fox snake vast pumpkin height crouch silent bulb excuse razor";
         DeterministicSeed seed = new DeterministicSeed(words, "pp", 0, DeterministicSeed.Type.BIP39);
