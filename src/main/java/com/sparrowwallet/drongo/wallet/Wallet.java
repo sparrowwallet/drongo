@@ -852,11 +852,44 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     public boolean isWalletTxo(TransactionInput txInput) {
-        return getWalletTxos().keySet().stream().anyMatch(ref -> ref.getHash().equals(txInput.getOutpoint().getHash()) && ref.getIndex() == txInput.getOutpoint().getIndex());
+        return isWalletTxo(txInput.getOutpoint().getHash(), txInput.getOutpoint().getIndex());
     }
 
     public boolean isWalletTxo(TransactionOutput txOutput) {
-        return getWalletTxos().keySet().stream().anyMatch(ref -> ref.getHash().equals(txOutput.getHash()) && ref.getIndex() == txOutput.getIndex());
+        return isWalletTxo(txOutput.getHash(), txOutput.getIndex());
+    }
+
+    private boolean isWalletTxo(Sha256Hash hash, long index) {
+        //Check the outputs of each node directly rather than building a sorted map of every wallet txo for each call
+        for(KeyPurpose keyPurpose : getWalletKeyPurposes()) {
+            if(isNodeTxo(getNode(keyPurpose), hash, index)) {
+                return true;
+            }
+        }
+
+        for(Wallet childWallet : getChildWallets()) {
+            if(childWallet.isNested()) {
+                for(KeyPurpose keyPurpose : childWallet.getWalletKeyPurposes()) {
+                    if(isNodeTxo(childWallet.getNode(keyPurpose), hash, index)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean isNodeTxo(WalletNode purposeNode, Sha256Hash hash, long index) {
+        for(WalletNode addressNode : purposeNode.getChildren()) {
+            for(BlockTransactionHashIndex txo : addressNode.getTransactionOutputs()) {
+                if(txo.getIndex() == index && txo.getHash().equals(hash)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     public boolean isWalletTxo(BlockTransactionHashIndex txo) {
