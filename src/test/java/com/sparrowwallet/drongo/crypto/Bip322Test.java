@@ -4,16 +4,17 @@ import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.InvalidAddressException;
 import com.sparrowwallet.drongo.policy.PolicyType;
-import com.sparrowwallet.drongo.protocol.ScriptType;
-import com.sparrowwallet.drongo.protocol.SigHash;
+import com.sparrowwallet.drongo.protocol.*;
 import com.sparrowwallet.drongo.psbt.PSBT;
 import com.sparrowwallet.drongo.psbt.PSBTInput;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.security.SignatureException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 
 public class Bip322Test {
     @Test
@@ -285,5 +286,148 @@ public class Bip322Test {
         String signature1 = "smpBQBIMEUCIQDQoXvGKLH58exuujBOta+7+GN7vi0lKwiQxzBpuNuXuAIgIE0XYQlFDOfxbegGYYzlf+tqegleAKE6SXYIa1U+uCcBRzBEAiATegywVl6GWrG9jJuPpNwtgHKyVYCX2yfuSSDRFATAaQIgTLlU6reLQsSIrQSF21z3PtUO2yAUseUWGZqRUIE7VKoBSDBFAiEAgxtpidsU0Z4u/+5RB9cyeQtoCW5NcreLJmWXZ8kXCZMCIBR1sXoEinhZE4CF9P9STGIcMvCuZjY6F5F0XTVLj9SjAWlTIQP3dyWvTZjUENWJowMWBsQrrXCUs20Gu5YF79CG5Ga0XSEDwqI5GVBOuFkFzQOGH5eTExSAj2Z/LDV/hbcvAPQdlJMhA17FuuJd+4wGuj+ZbVxEsFapTKAOwyhfw9qpch52JKxbU64=";
 
         Assertions.assertThrows(IllegalArgumentException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2TR, address, message1, signature1));
+    }
+
+    @Test
+    public void verifyMessageBip322P2WPKHRejectsExtraWitnessElements() throws InvalidAddressException, SignatureException {
+        Address address = Address.fromString("bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l");
+        String message = "Hello World";
+        String signature = "AkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=";
+
+        Assertions.assertTrue(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, signature));
+
+        byte[] signatureEncoded = Base64.getDecoder().decode(signature);
+        TransactionWitness witness = new TransactionWitness(null, signatureEncoded, 0);
+
+        Assertions.assertEquals(2, witness.getPushCount());
+
+        List<byte[]> pushes = new ArrayList<>(witness.getPushes());
+        pushes.add(new byte[0]);
+
+        TransactionWitness invalidWitness = new TransactionWitness(null, pushes);
+        String invalidSignature = Base64.getEncoder().encodeToString(invalidWitness.toByteArray());
+
+        Assertions.assertEquals(3, invalidWitness.getPushCount());
+
+        Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, invalidSignature));
+    }
+
+    @Test
+    public void verifyMessageBip322TaprootRejectsExtraWitnessElements() throws InvalidAddressException, SignatureException {
+        Address address = Address.fromString("bc1ppv609nr0vr25u07u95waq5lucwfm6tde4nydujnu8npg4q75mr5sxq8lt3");
+        String message = "Hello World";
+        String signature = "AUHd69PrJQEv+oKTfZ8l+WROBHuy9HKrbFCJu7U1iK2iiEy1vMU5EfMtjc+VSHM7aU0SDbak5IUZRVno2P5mjSafAQ==";
+
+        Assertions.assertTrue(Bip322.verifyMessageBip322(ScriptType.P2TR, address, message, signature));
+
+        byte[] signatureEncoded = Base64.getDecoder().decode(signature);
+        TransactionWitness witness = new TransactionWitness(null, signatureEncoded, 0);
+
+        Assertions.assertEquals(1, witness.getPushCount());
+
+        List<byte[]> pushes = new ArrayList<>(witness.getPushes());
+        pushes.add(new byte[0]);
+
+        TransactionWitness invalidWitness = new TransactionWitness(null, pushes);
+        String invalidSignature = Base64.getEncoder().encodeToString(invalidWitness.toByteArray());
+
+        Assertions.assertEquals(2, invalidWitness.getPushCount());
+
+        Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2TR, address, message, invalidSignature));
+    }
+
+    @Test
+    public void verifyMessageBip322RejectsTrailingBytes() throws InvalidAddressException, SignatureException {
+        Address address = Address.fromString("bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l");
+        String message = "Hello World";
+        String signature = "AkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=";
+
+        Assertions.assertTrue(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, signature));
+
+        byte[] signatureEncoded = Base64.getDecoder().decode(signature);
+        byte[] invalidSignatureEncoded = Arrays.copyOf(signatureEncoded, signatureEncoded.length + 1);
+
+        String invalidSignature = Base64.getEncoder().encodeToString(invalidSignatureEncoded);
+
+        Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, invalidSignature));
+    }
+
+    @Test
+    public void verifyMessageBip322TaprootRejectsECDSASignature() throws InvalidAddressException {
+        Address address = Address.fromString("bc1ppv609nr0vr25u07u95waq5lucwfm6tde4nydujnu8npg4q75mr5sxq8lt3");
+        String message = "Hello World";
+        String signature = "AkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=";
+
+        TransactionWitness witness = new TransactionWitness(null, Base64.getDecoder().decode(signature), 0);
+
+        TransactionWitness invalidWitness = new TransactionWitness(null, List.of(witness.getPushes().getFirst()));
+        String invalidSignature = Base64.getEncoder().encodeToString(invalidWitness.toByteArray());
+
+        SignatureException exception = Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2TR, address, message, invalidSignature));
+
+        Assertions.assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+    }
+
+    @Test
+    public void verifyMessageBip322P2WPKHRejectsSchnorrSignature() throws InvalidAddressException {
+        Address address = Address.fromString("bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l");
+        String message = "Hello World";
+        String signature = "AkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=";
+        String taprootSignature = "AUHd69PrJQEv+oKTfZ8l+WROBHuy9HKrbFCJu7U1iK2iiEy1vMU5EfMtjc+VSHM7aU0SDbak5IUZRVno2P5mjSafAQ==";
+
+        TransactionWitness witness = new TransactionWitness(null, Base64.getDecoder().decode(signature), 0);
+        TransactionWitness taprootWitness = new TransactionWitness(null, Base64.getDecoder().decode(taprootSignature), 0);
+
+        TransactionWitness invalidWitness = new TransactionWitness(null, List.of(taprootWitness.getPushes().getFirst(), witness.getPushes().getLast()));
+        String invalidSignature = Base64.getEncoder().encodeToString(invalidWitness.toByteArray());
+
+        SignatureException exception = Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, invalidSignature));
+
+        Assertions.assertInstanceOf(VerificationException.NoncanonicalSignature.class, exception.getCause());
+    }
+
+    @Test
+    public void verifyMessageBip322RejectsIncorrectSignaturePosition() throws InvalidAddressException, SignatureException {
+        Address address = Address.fromString("bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l");
+        String message = "Hello World";
+        String signature = "AkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=";
+
+        Assertions.assertTrue(Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, signature));
+
+        TransactionWitness witness = new TransactionWitness(null, Base64.getDecoder().decode(signature), 0);
+
+        TransactionWitness invalidWitness = new TransactionWitness(null, List.of(witness.getPushes().getLast(), witness.getPushes().getFirst()));
+        String invalidSignature = Base64.getEncoder().encodeToString(invalidWitness.toByteArray());
+
+        SignatureException exception = Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, invalidSignature));
+
+        Assertions.assertInstanceOf(VerificationException.NoncanonicalSignature.class, exception.getCause());
+    }
+
+    @Test
+    public void verifyMessageBip322RejectsNonCanonicalDER() throws InvalidAddressException {
+        Address address = Address.fromString("bc1qrpg5pw65wp9fuu6szma202xmaezyn0wumxh02v");
+        String message = "probe";
+
+        //BIP322 negative test vector with excessive R padding: https://github.com/guggero/bips/blob/5342ee112b55b86ed3771ec23a2d749e92e25a3d/bip-0322/generated-negative-test-vectors.json
+        String invalidSignature = "smpAkkwRgIiAADa2vBQCxkrsHln9vbsxdLA+At7l02tJV2C47lNGOziugIgbVmwliFaenRsVWXJbQGFhcb7MiTFVL/gsu9GeQL/tzwBIQOgQ02eR/PIYjVHfHsa5q5dNELUmxlDwrdSpo4qR+JHxw==";
+
+        SignatureException exception = Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, invalidSignature));
+
+        Assertions.assertInstanceOf(VerificationException.NoncanonicalSignature.class, exception.getCause());
+    }
+
+    @Test
+    public void verifyMessageBip322RejectsHighS() throws InvalidAddressException {
+        Address address = Address.fromString("bc1qm5gqhe7e46jhyy2ca00x66slmrlljwa33n9fts");
+        String message = "probe";
+
+        //BIP322 negative test vector with high S value: https://github.com/guggero/bips/blob/5342ee112b55b86ed3771ec23a2d749e92e25a3d/bip-0322/generated-negative-test-vectors.json
+        String invalidSignature = "smpAkgwRQIgSqwHtZMaEOV0TdN0WtuQ5CYyJWWq4QSpOvav5T44fxMCIQC1rEYpR+lu0X6XDkBc8jR1clIsREd+woGHt3eQ+cnodgEhA9ARFdVI51YbFcOPAE1zRjNofPRBliAJW8Ww9HBwr+ha";
+
+        SignatureException exception = Assertions.assertThrows(SignatureException.class, () -> Bip322.verifyMessageBip322(ScriptType.P2WPKH, address, message, invalidSignature));
+
+        Assertions.assertInstanceOf(VerificationException.class, exception.getCause());
+        Assertions.assertEquals("S-value is not canonical.", exception.getCause().getMessage());
     }
 }
