@@ -138,6 +138,10 @@ public class Bip322 {
             throw new SignatureException("Provided signature is not a BIP322 simple signature.", e);
         }
 
+        if(witness.getLength() != signatureEncoded.length) {
+            throw new SignatureException("BIP322 simple signature contains unexpected trailing data.");
+        }
+
         TransactionSignature signature;
         ECKey pubKey;
 
@@ -145,23 +149,32 @@ public class Bip322 {
             throw new IllegalArgumentException("Multisig signatures are not supported.");
         }
 
-        if(witness.getSignatures().isEmpty()) {
-            throw new SignatureException("BIP322 simple signature contains no transaction signatures.");
-        }
-
         if(scriptType == ScriptType.P2WPKH) {
-            signature = witness.getSignatures().getFirst();
-            if(witness.getPushes().size() <= 1) {
-                throw new SignatureException("BIP322 simple signature for P2WPKH script type does not contain a pubkey.");
+            if(witness.getPushCount() != 2) {
+                throw new SignatureException("BIP322 simple signature for P2WPKH script type must contain exactly two witness elements.");
             }
+
+            try {
+                signature = ECDSASignature.decodeFromBitcoin(witness.getPushes().getFirst(), true, true);
+            } catch(SignatureDecodeException | VerificationException e) {
+                throw new SignatureException("Invalid ECDSA signature.", e);
+            }
+
             pubKey = ECKey.fromPublicOnly(witness.getPushes().get(1));
 
             if(!address.equals(scriptType.getAddress(PolicyType.SINGLE_HD, pubKey))) {
                 throw new SignatureException("Provided address does not match pubkey in signature");
             }
         } else if(scriptType == ScriptType.P2TR) {
-            signature = witness.getSignatures().getFirst();
+            if(witness.getPushCount() != 1) {
+                throw new SignatureException("BIP322 simple signature for P2TR script type must contain exactly one witness element.");
+            }
             pubKey = P2TR.getPublicKeyFromScript(address.getOutputScript());
+            try {
+                signature = SchnorrSignature.decodeFromBitcoin(witness.getPushes().getFirst());
+            } catch(IllegalArgumentException e) {
+                throw new SignatureException("Invalid Schnorr signature.", e);
+            }
         } else {
             throw new SignatureException(scriptType + " addresses are not supported");
         }
