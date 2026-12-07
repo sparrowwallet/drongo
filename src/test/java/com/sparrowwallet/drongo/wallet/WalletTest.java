@@ -6,6 +6,8 @@ import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.InvalidAddressException;
+import com.sparrowwallet.drongo.bip47.InvalidPaymentCodeException;
+import com.sparrowwallet.drongo.bip47.PaymentCode;
 import com.sparrowwallet.drongo.bip47.PaymentCodeTest;
 import com.sparrowwallet.drongo.crypto.*;
 import com.sparrowwallet.drongo.policy.Policy;
@@ -65,6 +67,79 @@ public class WalletTest {
         Assertions.assertEquals(Status.FROZEN, returnedFrozen.getStatus());
         Assertions.assertEquals("spend", returnedSpentBy.getLabel());
         Assertions.assertTrue(wallet.getDetachedLabels().isEmpty());
+    }
+
+    @Test
+    public void walletTxoMatchesInputsAndOutputsByOutpoint() throws MnemonicException {
+        DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, wallet.getScriptType().getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+        WalletNode receiveNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        WalletNode changeNode = wallet.getNode(KeyPurpose.CHANGE).getChildren().iterator().next();
+
+        Transaction funding = new Transaction();
+        funding.addOutput(10_000, receiveNode.getOutputScript());
+        funding.addOutput(20_000, changeNode.getOutputScript());
+        funding.addOutput(30_000, receiveNode.getOutputScript());
+        Sha256Hash fundingTxid = funding.getTxId();
+
+        Sha256Hash spendHash = Sha256Hash.wrap("2222222222222222222222222222222222222222222222222222222222222222");
+        BlockTransactionHashIndex spentBy = new BlockTransactionHashIndex(spendHash, 0, null, null, 0, 10_000);
+        receiveNode.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(fundingTxid, 100, null, null, 0, 10_000, spentBy)));
+        changeNode.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(fundingTxid, 100, null, null, 1, 20_000)));
+
+        //The third output pays to a wallet address but is not recorded as a wallet txo
+        Assertions.assertTrue(wallet.isWalletTxo(funding.getOutputs().get(0)));
+        Assertions.assertTrue(wallet.isWalletTxo(funding.getOutputs().get(1)));
+        Assertions.assertFalse(wallet.isWalletTxo(funding.getOutputs().get(2)));
+
+        Transaction spending = new Transaction();
+        Script emptyScript = new Script(new byte[0]);
+        Assertions.assertTrue(wallet.isWalletTxo(spending.addInput(fundingTxid, 0, emptyScript)));
+        Assertions.assertTrue(wallet.isWalletTxo(spending.addInput(fundingTxid, 1, emptyScript)));
+        Assertions.assertFalse(wallet.isWalletTxo(spending.addInput(fundingTxid, 2, emptyScript)));
+        Assertions.assertFalse(wallet.isWalletTxo(spending.addInput(spendHash, 0, emptyScript)));
+    }
+
+    @Test
+    public void walletTxoIncludesNestedChildWalletsOnly() throws MnemonicException, InvalidPaymentCodeException {
+        DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, wallet.getScriptType().getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+
+        PaymentCode externalPaymentCode = new PaymentCode("PM8TJS2JxQ5ztXUpBBRnpTbcUXbUHy2T1abfrb3KkAAtMEGNbey4oumH7Hc578WgQJhPjBxteQ5GHHToTYHE3A1w6p7tU6KSoFmWBVbFGjKPisZDbP97");
+        Wallet nestedWallet = wallet.addChildWallet(externalPaymentCode, ScriptType.P2WPKH, "Nested");
+        Wallet accountWallet = wallet.addChildWallet(StandardAccount.ACCOUNT_1);
+        Assertions.assertTrue(nestedWallet.isNested());
+        Assertions.assertFalse(accountWallet.isNested());
+
+        WalletNode nestedNode = nestedWallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        WalletNode accountNode = accountWallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+
+        Transaction funding = new Transaction();
+        funding.addOutput(10_000, nestedNode.getOutputScript());
+        funding.addOutput(20_000, accountNode.getOutputScript());
+        Sha256Hash fundingTxid = funding.getTxId();
+        nestedNode.updateTransactionOutputs(nestedWallet, Set.of(new BlockTransactionHashIndex(fundingTxid, 100, null, null, 0, 10_000)));
+        accountNode.updateTransactionOutputs(accountWallet, Set.of(new BlockTransactionHashIndex(fundingTxid, 100, null, null, 1, 20_000)));
+
+        //The outputs of a nested wallet are outputs of its master wallet, those of another account are not
+        Assertions.assertTrue(wallet.isWalletTxo(funding.getOutputs().get(0)));
+        Assertions.assertFalse(wallet.isWalletTxo(funding.getOutputs().get(1)));
+        Assertions.assertTrue(nestedWallet.isWalletTxo(funding.getOutputs().get(0)));
+        Assertions.assertTrue(accountWallet.isWalletTxo(funding.getOutputs().get(1)));
+        Assertions.assertFalse(accountWallet.isWalletTxo(funding.getOutputs().get(0)));
+
+        Transaction spending = new Transaction();
+        Script emptyScript = new Script(new byte[0]);
+        Assertions.assertTrue(wallet.isWalletTxo(spending.addInput(fundingTxid, 0, emptyScript)));
+        Assertions.assertFalse(wallet.isWalletTxo(spending.addInput(fundingTxid, 1, emptyScript)));
     }
 
     @Test
