@@ -1,5 +1,7 @@
 package com.sparrowwallet.drongo.wallet;
 
+import com.sparrowwallet.drongo.protocol.HashIndex;
+
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -33,11 +35,16 @@ public class PresetUtxoSelector extends SingleSetUtxoSelector {
         List<BlockTransactionHashIndex> utxos = new ArrayList<>();
 
         //Don't use equals() here as we don't want to consider height which may change as txes are confirmed
+        //The presets are counted by outpoint so that each candidate is looked up rather than compared with every preset
+        Map<HashIndex, Integer> presetOutpoints = new HashMap<>();
+        for(BlockTransactionHashIndex presetUtxo : presetUtxos) {
+            presetOutpoints.merge(new HashIndex(presetUtxo.getHash(), presetUtxo.getIndex()), 1, Integer::sum);
+        }
+
         for(BlockTransactionHashIndex candidate : flattenedCandidates) {
-            for(BlockTransactionHashIndex presetUtxo : presetUtxos) {
-                if(candidate.getHash().equals(presetUtxo.getHash()) && candidate.getIndex() == presetUtxo.getIndex()) {
-                    utxos.add(candidate);
-                }
+            int presets = presetOutpoints.getOrDefault(new HashIndex(candidate.getHash(), candidate.getIndex()), 0);
+            for(int i = 0; i < presets; i++) {
+                utxos.add(candidate);
             }
         }
 
