@@ -23,7 +23,9 @@ import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.Collections;
+import java.util.Currency;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -1052,6 +1054,94 @@ public class WalletTest {
 
         Assertions.assertEquals(Map.of(added, "Added"), copy.getExternalOutputLabels());
         Assertions.assertEquals(Map.of(added, "Added"), copy.copy().getExternalOutputLabels());
+    }
+
+    private static final Sha256Hash RATE_TXID = Sha256Hash.wrap("2200000000000000000000000000000000000000000000000000000000000000");
+    private static final Currency USD = Currency.getInstance("USD");
+    private static final Currency EUR = Currency.getInstance("EUR");
+
+    @Test
+    public void copyCarriesFiatRatesWithAndWithoutHistoryAndDoesNotShareThem() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH, PolicyType.SINGLE_HD, 1);
+        FiatRate usdRate = new FiatRate(new BigDecimal("95000.12"), FiatRate.Source.USER);
+        FiatRate eurRate = new FiatRate(BigDecimal.ZERO, FiatRate.Source.IMPORTED);
+        wallet.setFiatRate(RATE_TXID, USD, usdRate);
+        wallet.setFiatRate(RATE_TXID, EUR, eurRate);
+
+        Map<FiatRate.Key, FiatRate> expected = Map.of(new FiatRate.Key(RATE_TXID, USD), usdRate, new FiatRate.Key(RATE_TXID, EUR), eurRate);
+        Wallet copy = wallet.copy();
+        Assertions.assertEquals(expected, copy.getFiatRates());
+        Assertions.assertEquals(expected, wallet.copy(false).getFiatRates());
+
+        //A rate of zero is a recorded rate
+        Assertions.assertEquals(eurRate, copy.getFiatRate(RATE_TXID, EUR));
+        Assertions.assertNull(copy.getFiatRate(RATE_TXID, Currency.getInstance("GBP")));
+
+        copy.removeFiatRate(RATE_TXID, USD);
+        Assertions.assertEquals(expected, wallet.getFiatRates());
+
+        wallet.setFiatRate(RATE_TXID, EUR, null);
+        Assertions.assertEquals(Map.of(new FiatRate.Key(RATE_TXID, EUR), eurRate), copy.getFiatRates());
+
+        wallet.clearHistory();
+        Assertions.assertEquals(usdRate, wallet.getFiatRate(RATE_TXID, USD));
+    }
+
+    @Test
+    public void fiatRatesBelongToTheMasterWalletForAccountsAndNestedWallets() throws Exception {
+        DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, wallet.getScriptType().getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+
+        Sha256Hash nestedTxid = Sha256Hash.wrap("3300000000000000000000000000000000000000000000000000000000000000");
+        Sha256Hash accountTxid = Sha256Hash.wrap("4400000000000000000000000000000000000000000000000000000000000000");
+        FiatRate masterRate = new FiatRate(new BigDecimal("95000"), FiatRate.Source.USER);
+        FiatRate nestedRate = new FiatRate(new BigDecimal("96000"), FiatRate.Source.IMPORTED);
+        FiatRate accountRate = new FiatRate(new BigDecimal("97000"), FiatRate.Source.USER);
+        wallet.setFiatRate(RATE_TXID, USD, masterRate);
+
+        PaymentCode externalPaymentCode = new PaymentCode("PM8TJS2JxQ5ztXUpBBRnpTbcUXbUHy2T1abfrb3KkAAtMEGNbey4oumH7Hc578WgQJhPjBxteQ5GHHToTYHE3A1w6p7tU6KSoFmWBVbFGjKPisZDbP97");
+        Wallet nestedWallet = wallet.addChildWallet(externalPaymentCode, ScriptType.P2WPKH, "Nested");
+        Wallet accountWallet = wallet.addChildWallet(StandardAccount.ACCOUNT_1);
+
+        //A transfer between accounts has one rate, whichever side records it
+        Assertions.assertEquals(masterRate, accountWallet.getFiatRate(RATE_TXID, USD));
+        Assertions.assertEquals(masterRate, nestedWallet.getFiatRate(RATE_TXID, USD));
+
+        nestedWallet.setFiatRate(nestedTxid, USD, nestedRate);
+        accountWallet.setFiatRate(accountTxid, USD, accountRate);
+
+        Map<FiatRate.Key, FiatRate> expected = Map.of(new FiatRate.Key(RATE_TXID, USD), masterRate, new FiatRate.Key(nestedTxid, USD), nestedRate, new FiatRate.Key(accountTxid, USD), accountRate);
+        Assertions.assertEquals(expected, wallet.getFiatRates());
+        Assertions.assertSame(wallet.getFiatRates(), nestedWallet.getFiatRates());
+        Assertions.assertSame(wallet.getFiatRates(), accountWallet.getFiatRates());
+
+        accountWallet.removeFiatRate(RATE_TXID, USD);
+        Assertions.assertNull(wallet.getFiatRate(RATE_TXID, USD));
+
+        Wallet copy = wallet.copy();
+        Assertions.assertEquals(wallet.getFiatRates(), copy.getFiatRates());
+        Assertions.assertNotSame(wallet.getFiatRates(), copy.getFiatRates());
+        Assertions.assertSame(copy.getFiatRates(), copy.getChildWallet(accountWallet.getName()).getFiatRates());
+        Assertions.assertEquals(nestedRate, copy.getChildWallet(nestedWallet.getName()).getFiatRate(nestedTxid, USD));
+    }
+
+    @Test
+    public void clearNodesTakesFiatRatesFromThePreviousWallet() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH, PolicyType.SINGLE_HD, 1);
+        FiatRate fiatRate = new FiatRate(new BigDecimal("95000"), FiatRate.Source.USER);
+        wallet.setFiatRate(RATE_TXID, USD, fiatRate);
+
+        Wallet copy = wallet.copy();
+        wallet.removeFiatRate(RATE_TXID, USD);
+        wallet.setFiatRate(RATE_TXID, EUR, fiatRate);
+        copy.clearNodes(wallet);
+
+        Assertions.assertEquals(Map.of(new FiatRate.Key(RATE_TXID, EUR), fiatRate), copy.getFiatRates());
+        Assertions.assertEquals(Map.of(new FiatRate.Key(RATE_TXID, EUR), fiatRate), copy.copy().getFiatRates());
     }
 
     private void assertSignedInputs(ScriptType scriptType, PolicyType policyType, int keystoreCount) throws Exception {

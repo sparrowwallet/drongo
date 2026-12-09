@@ -49,6 +49,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     private final Map<TableType, WalletTable> walletTables = new HashMap<>();
     private final Map<Address, SilentPaymentAddress> silentPaymentAddresses = new HashMap<>();
     private final Map<HashIndex, String> externalOutputLabels = new HashMap<>();
+    private final Map<FiatRate.Key, FiatRate> fiatRates = new HashMap<>();
     private MixConfig mixConfig;
     private final Map<Sha256Hash, UtxoMixData> utxoMixes = new HashMap<>();
     private Integer storedBlockHeight;
@@ -133,6 +134,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         childWallet.detachedLabels.clear();
         childWallet.silentPaymentAddresses.clear();
         childWallet.externalOutputLabels.clear();
+        childWallet.fiatRates.clear();
         childWallet.walletTables.clear();
         childWallet.childWallets.clear();
         childWallet.storedBlockHeight = null;
@@ -534,6 +536,30 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
 
     public Map<HashIndex, String> getExternalOutputLabels() {
         return resolveMasterWallet().externalOutputLabels;
+    }
+
+    public FiatRate getFiatRate(Sha256Hash txid, Currency currency) {
+        return getFiatRates().get(new FiatRate.Key(txid, currency));
+    }
+
+    public void setFiatRate(Sha256Hash txid, Currency currency, FiatRate fiatRate) {
+        if(fiatRate == null) {
+            removeFiatRate(txid, currency);
+        } else {
+            getFiatRates().put(new FiatRate.Key(txid, currency), fiatRate);
+        }
+    }
+
+    public void removeFiatRate(Sha256Hash txid, Currency currency) {
+        getFiatRates().remove(new FiatRate.Key(txid, currency));
+    }
+
+    /**
+     * The rate recorded for a transaction is the price of bitcoin at the time, whichever account it is viewed from.
+     * The rates are therefore those of the master wallet, for an account as well as for a nested wallet.
+     */
+    public Map<FiatRate.Key, FiatRate> getFiatRates() {
+        return (isMasterWallet() ? this : getMasterWallet()).fiatRates;
     }
 
     public boolean isSilentPaymentsTransaction(BlockTransaction blockTransaction) {
@@ -2297,6 +2323,9 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         //The labels of outputs paid to others are not part of the history, and likewise may have changed since this copy was taken
         externalOutputLabels.clear();
         externalOutputLabels.putAll(previousWallet.externalOutputLabels);
+        //The fiat rates recorded for transactions are likewise not part of the history, and are taken from the wallet's own field as only those of a master wallet are used
+        fiatRates.clear();
+        fiatRates.putAll(previousWallet.fiatRates);
         purposeNodes.clear();
         transactions.clear();
         storedBlockHeight = 0;
@@ -2576,6 +2605,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         copy.birthHeight = birthHeight;
         copy.silentPaymentAddresses.putAll(silentPaymentAddresses);
         copy.externalOutputLabels.putAll(externalOutputLabels);
+        copy.fiatRates.putAll(fiatRates);
 
         return copy;
     }
