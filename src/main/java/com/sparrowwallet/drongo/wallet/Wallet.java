@@ -48,6 +48,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     private WalletConfig walletConfig;
     private final Map<TableType, WalletTable> walletTables = new HashMap<>();
     private final Map<Address, SilentPaymentAddress> silentPaymentAddresses = new HashMap<>();
+    private final Map<HashIndex, String> externalOutputLabels = new HashMap<>();
     private MixConfig mixConfig;
     private final Map<Sha256Hash, UtxoMixData> utxoMixes = new HashMap<>();
     private Integer storedBlockHeight;
@@ -131,6 +132,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         childWallet.transactions.clear();
         childWallet.detachedLabels.clear();
         childWallet.silentPaymentAddresses.clear();
+        childWallet.externalOutputLabels.clear();
         childWallet.walletTables.clear();
         childWallet.childWallets.clear();
         childWallet.storedBlockHeight = null;
@@ -516,6 +518,22 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
 
     public void clearSilentPaymentAddress(Address address) {
         resolveMasterWallet().silentPaymentAddresses.remove(address);
+    }
+
+    public String getExternalOutputLabel(HashIndex output) {
+        return resolveMasterWallet().externalOutputLabels.get(output);
+    }
+
+    public void setExternalOutputLabel(HashIndex output, String label) {
+        if(label == null || label.isBlank()) {
+            resolveMasterWallet().externalOutputLabels.remove(output);
+        } else {
+            resolveMasterWallet().externalOutputLabels.put(output, label);
+        }
+    }
+
+    public Map<HashIndex, String> getExternalOutputLabels() {
+        return resolveMasterWallet().externalOutputLabels;
     }
 
     public boolean isSilentPaymentsTransaction(BlockTransaction blockTransaction) {
@@ -2276,6 +2294,9 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         //This wallet may be a copy taken before the previous wallet last recorded or cleared a silent payment address
         silentPaymentAddresses.clear();
         silentPaymentAddresses.putAll(previousWallet.silentPaymentAddresses);
+        //The labels of outputs paid to others are not part of the history, and likewise may have changed since this copy was taken
+        externalOutputLabels.clear();
+        externalOutputLabels.putAll(previousWallet.externalOutputLabels);
         purposeNodes.clear();
         transactions.clear();
         storedBlockHeight = 0;
@@ -2554,6 +2575,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         copy.birthDate = birthDate;
         copy.birthHeight = birthHeight;
         copy.silentPaymentAddresses.putAll(silentPaymentAddresses);
+        copy.externalOutputLabels.putAll(externalOutputLabels);
 
         return copy;
     }

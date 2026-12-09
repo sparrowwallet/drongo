@@ -986,6 +986,74 @@ public class WalletTest {
         Assertions.assertEquals(Map.of(added, spAddress), copy.copy().getSilentPaymentAddresses());
     }
 
+    @Test
+    public void copyCarriesExternalOutputLabelsWithAndWithoutHistory() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH, PolicyType.SINGLE_HD, 1);
+        HashIndex output = new HashIndex(Sha256Hash.wrap("1100000000000000000000000000000000000000000000000000000000000000"), 1);
+        wallet.setExternalOutputLabel(output, "Supplier");
+
+        Assertions.assertEquals(Map.of(output, "Supplier"), wallet.copy().getExternalOutputLabels());
+        Assertions.assertEquals(Map.of(output, "Supplier"), wallet.copy(false).getExternalOutputLabels());
+
+        wallet.clearHistory();
+        Assertions.assertEquals("Supplier", wallet.getExternalOutputLabel(output));
+
+        wallet.setExternalOutputLabel(output, " ");
+        Assertions.assertTrue(wallet.getExternalOutputLabels().isEmpty());
+    }
+
+    @Test
+    public void externalOutputLabelsBelongToTheAccountAndToTheMasterOfANestedWallet() throws Exception {
+        DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, wallet.getScriptType().getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+
+        Sha256Hash txid = Sha256Hash.wrap("1100000000000000000000000000000000000000000000000000000000000000");
+        HashIndex masterOutput = new HashIndex(txid, 0);
+        HashIndex nestedOutput = new HashIndex(txid, 1);
+        HashIndex accountOutput = new HashIndex(txid, 2);
+        wallet.setExternalOutputLabel(masterOutput, "From master");
+
+        PaymentCode externalPaymentCode = new PaymentCode("PM8TJS2JxQ5ztXUpBBRnpTbcUXbUHy2T1abfrb3KkAAtMEGNbey4oumH7Hc578WgQJhPjBxteQ5GHHToTYHE3A1w6p7tU6KSoFmWBVbFGjKPisZDbP97");
+        Wallet nestedWallet = wallet.addChildWallet(externalPaymentCode, ScriptType.P2WPKH, "Nested");
+        Wallet accountWallet = wallet.addChildWallet(StandardAccount.ACCOUNT_1);
+
+        Assertions.assertTrue(accountWallet.getExternalOutputLabels().isEmpty(), "A new account does not start with the labels of the wallet it was copied from");
+        Assertions.assertEquals("From master", nestedWallet.getExternalOutputLabel(masterOutput));
+
+        nestedWallet.setExternalOutputLabel(nestedOutput, "From nested");
+        accountWallet.setExternalOutputLabel(accountOutput, "From account");
+
+        Assertions.assertEquals(Map.of(masterOutput, "From master", nestedOutput, "From nested"), wallet.getExternalOutputLabels());
+        Assertions.assertSame(wallet.getExternalOutputLabels(), nestedWallet.getExternalOutputLabels());
+        Assertions.assertEquals(Map.of(accountOutput, "From account"), accountWallet.getExternalOutputLabels());
+
+        Wallet copy = wallet.copy();
+        Assertions.assertEquals(Map.of(masterOutput, "From master", nestedOutput, "From nested"), copy.getExternalOutputLabels());
+        Assertions.assertEquals(Map.of(accountOutput, "From account"), copy.getChildWallet(accountWallet.getName()).getExternalOutputLabels());
+        Assertions.assertEquals("From nested", copy.getChildWallet(nestedWallet.getName()).getExternalOutputLabel(nestedOutput));
+    }
+
+    @Test
+    public void clearNodesTakesExternalOutputLabelsFromThePreviousWallet() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH, PolicyType.SINGLE_HD, 1);
+        Sha256Hash txid = Sha256Hash.wrap("1100000000000000000000000000000000000000000000000000000000000000");
+        HashIndex removed = new HashIndex(txid, 0);
+        HashIndex added = new HashIndex(txid, 1);
+        wallet.setExternalOutputLabel(removed, "Removed");
+
+        Wallet copy = wallet.copy();
+        wallet.setExternalOutputLabel(removed, null);
+        wallet.setExternalOutputLabel(added, "Added");
+        copy.clearNodes(wallet);
+
+        Assertions.assertEquals(Map.of(added, "Added"), copy.getExternalOutputLabels());
+        Assertions.assertEquals(Map.of(added, "Added"), copy.copy().getExternalOutputLabels());
+    }
+
     private void assertSignedInputs(ScriptType scriptType, PolicyType policyType, int keystoreCount) throws Exception {
         Wallet wallet = buildSigningWallet(scriptType, policyType, keystoreCount);
         Transaction signed = createSignedTransaction(wallet);
