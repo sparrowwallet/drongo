@@ -29,7 +29,7 @@ public record FiatRate(BigDecimal rate, Source source) {
      * Where a recorded rate came from. Stored by ordinal, so the order of the values cannot change.
      */
     public enum Source {
-        USER, IMPORTED
+        USER, IMPORTED, RECORDED
     }
 
     public record Key(Sha256Hash txid, Currency currency) {

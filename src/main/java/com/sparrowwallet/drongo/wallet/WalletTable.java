@@ -40,6 +40,22 @@ public class WalletTable extends Persistable {
         return new Sort(sortColumn, sortDirection);
     }
 
+    /**
+     * Returns this table with a column of the given width added at the given index, for a table stored before the column was added.
+     * The columns from that index on move up by one, and the table stays sorted on the column it was sorted on.
+     */
+    public WalletTable insertColumn(int index, Double width) {
+        Double[] newWidths = widths;
+        if(widths != null && index >= 0 && index <= widths.length) {
+            newWidths = new Double[widths.length + 1];
+            System.arraycopy(widths, 0, newWidths, 0, index);
+            newWidths[index] = width;
+            System.arraycopy(widths, index, newWidths, index + 1, widths.length - index);
+        }
+
+        return new WalletTable(tableType, newWidths, sortColumn >= index ? sortColumn + 1 : sortColumn, sortDirection);
+    }
+
     @Override
     public final boolean equals(Object o) {
         if(this == o) {

@@ -10,6 +10,11 @@ public class FiatRateTest {
     private static final String MAX_INTEGER_DIGITS = "9".repeat(24);
 
     @Test
+    public void sourcesKeepTheOrderTheyAreStoredBy() {
+        Assertions.assertArrayEquals(new FiatRate.Source[] {FiatRate.Source.USER, FiatRate.Source.IMPORTED, FiatRate.Source.RECORDED}, FiatRate.Source.values());
+    }
+
+    @Test
     public void normaliseReturnsAcceptedRatesAtScaleEight() {
         Assertions.assertEquals("0.00000000", FiatRate.normalise(BigDecimal.ZERO).toPlainString());
         Assertions.assertEquals("95000.12000000", FiatRate.normalise(new BigDecimal("95000.12")).toPlainString());
