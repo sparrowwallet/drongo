@@ -398,7 +398,7 @@ public enum ScriptType {
                 if(Script.decodeFromOpN(chunks.get(0).opcode) < 1) {
                     return false;
                 }
-            } catch(IllegalStateException e) {
+            } catch(ProtocolException e) {
                 return false;   // Not an OP_N opcode.
             }
             return script.getQuickProgram().length == chunks.stream().mapToInt(ScriptChunk::size).sum();

@@ -20,6 +20,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static com.sparrowwallet.drongo.Utils.xor;
 
@@ -154,6 +155,41 @@ public class PaymentCode {
         }
 
         return null;
+    }
+
+    /**
+     * Determines whether the designated input and public key of a notification transaction are those its txid commits to. A txid covers the scriptSig of
+     * an input but not its witness, so a public key found in a witness must be the one the output spent by that input pays to. An input without a public
+     * key is passed over for the next only where the output it spends takes no witness, since a witness may be missing the public key it was signed with.
+     *
+     * @param transaction The notification transaction
+     * @param inputTransactions Returns the transaction with the given txid, or null where it is not known
+     * @return true if the designated public key is committed to, false if it is not or a spent output needed to determine this is not known
+     */
+    public static boolean isDesignatedPubKeyCommitted(Transaction transaction, Function<Sha256Hash, Transaction> inputTransactions) {
+        for(TransactionInput txInput : transaction.getInputs()) {
+            if(txInput.getScriptSig().getChunks().stream().anyMatch(ScriptChunk::isPubKey)) {
+                return true;
+            }
+
+            Transaction inputTransaction = inputTransactions.apply(txInput.getOutpoint().getHash());
+            if(inputTransaction == null || txInput.getOutpoint().getIndex() >= inputTransaction.getOutputs().size()) {
+                return false;
+            }
+
+            Script spentScript = inputTransaction.getOutputs().get((int)txInput.getOutpoint().getIndex()).getScript();
+            ECKey pubKey = txInput.hasWitness() ? getDesignatedPubKey(txInput) : null;
+            if(pubKey != null) {
+                return spentScript.equals(ScriptType.P2WPKH.getOutputScript(PolicyType.SINGLE_HD, pubKey))
+                        || spentScript.equals(ScriptType.P2SH_P2WPKH.getOutputScript(PolicyType.SINGLE_HD, pubKey));
+            }
+
+            if(!ScriptType.P2PK.isScriptType(spentScript) && !ScriptType.MULTISIG.isScriptType(spentScript)) {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     public static byte[] getOpReturnData(Transaction transaction) {

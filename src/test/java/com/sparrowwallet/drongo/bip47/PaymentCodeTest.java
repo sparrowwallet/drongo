@@ -21,6 +21,7 @@ import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 public class PaymentCodeTest {
     @Test
@@ -256,6 +257,106 @@ public class PaymentCodeTest {
         for(String malformed : Arrays.asList("not-a-payment-code", corruptedChecksum, truncated, null)) {
             Assertions.assertThrows(InvalidPaymentCodeException.class, () -> new PaymentCode(malformed), String.valueOf(malformed));
         }
+    }
+
+    @Test
+    public void testDesignatedPubKeyCommitted() {
+        ECKey coinKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {1}));
+        ECKey otherKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {2}));
+        byte[] signature = TransactionSignature.dummy(TransactionSignature.Type.ECDSA).encodeToBitcoin();
+
+        for(ScriptType scriptType : List.of(ScriptType.P2WPKH, ScriptType.P2SH_P2WPKH)) {
+            Transaction coin = getCoin(scriptType.getOutputScript(PolicyType.SINGLE_HD, coinKey));
+            Transaction notification = new Transaction();
+            notification.setSegwitFlag(Transaction.DEFAULT_SEGWIT_FLAG);
+            TransactionInput input = notification.addInput(coin.getTxId(), 0, new Script(new byte[0]));
+
+            input.setWitness(new TransactionWitness(notification, List.of(signature, coinKey.getPubKey())));
+            Assertions.assertTrue(PaymentCode.isDesignatedPubKeyCommitted(notification, txid -> coin), scriptType.toString());
+            Assertions.assertFalse(PaymentCode.isDesignatedPubKeyCommitted(notification, txid -> null), scriptType.toString());
+
+            //The txid is the same with another key in the witness, but the output spent does not pay to it
+            input.setWitness(new TransactionWitness(notification, List.of(signature, otherKey.getPubKey())));
+            Assertions.assertFalse(PaymentCode.isDesignatedPubKeyCommitted(notification, txid -> coin), scriptType.toString());
+        }
+
+        //A key in a witness is not that of an output that takes no witness, or takes one without a public key
+        for(ScriptType scriptType : List.of(ScriptType.P2PK, ScriptType.P2PKH, ScriptType.P2TR)) {
+            Transaction coin = getCoin(scriptType.getOutputScript(PolicyType.SINGLE_HD, coinKey));
+            Transaction notification = new Transaction();
+            notification.addInput(coin.getTxId(), 0, new Script(new byte[0]), new TransactionWitness(notification, List.of(signature, coinKey.getPubKey())));
+            Assertions.assertFalse(PaymentCode.isDesignatedPubKeyCommitted(notification, txid -> coin), scriptType.toString());
+        }
+    }
+
+    @Test
+    public void testDesignatedPubKeyInScriptSigCommitted() {
+        ECKey coinKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {1}));
+        Transaction notification = new Transaction();
+        notification.addInput(Sha256Hash.ZERO_HASH, 0, getP2PKHScriptSig(coinKey));
+
+        Assertions.assertTrue(PaymentCode.isDesignatedPubKeyCommitted(notification, txid -> null));
+    }
+
+    @Test
+    public void testDesignatedInputCommitted() {
+        ECKey firstKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {1}));
+        ECKey secondKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {2}));
+        byte[] signature = TransactionSignature.dummy(TransactionSignature.Type.ECDSA).encodeToBitcoin();
+        Script p2wpkh = ScriptType.P2WPKH.getOutputScript(PolicyType.SINGLE_HD, firstKey);
+        Script p2pk = ScriptType.P2PK.getOutputScript(PolicyType.SINGLE_HD, firstKey);
+        Script p2tr = ScriptType.P2TR.getOutputScript(PolicyType.SINGLE_HD, firstKey);
+
+        for(Script firstScript : List.of(p2wpkh, p2pk, p2tr)) {
+            Transaction firstCoin = getCoin(firstScript);
+            Transaction secondCoin = getCoin(ScriptType.P2WPKH.getOutputScript(PolicyType.SINGLE_HD, secondKey));
+            Map<Sha256Hash, Transaction> coins = Map.of(firstCoin.getTxId(), firstCoin, secondCoin.getTxId(), secondCoin);
+
+            //Only an input spending an output that takes no witness can be passed over for the next, as a witness may have had its key removed
+            Transaction witnessKey = new Transaction();
+            witnessKey.setSegwitFlag(Transaction.DEFAULT_SEGWIT_FLAG);
+            witnessKey.addInput(firstCoin.getTxId(), 0, new Script(new byte[0]), new TransactionWitness(witnessKey, List.of(signature)));
+            witnessKey.addInput(secondCoin.getTxId(), 0, new Script(new byte[0]), new TransactionWitness(witnessKey, List.of(signature, secondKey.getPubKey())));
+            Assertions.assertEquals(secondCoin.getTxId(), PaymentCode.getDesignatedInput(witnessKey).getOutpoint().getHash());
+            Assertions.assertEquals(firstScript == p2pk, PaymentCode.isDesignatedPubKeyCommitted(witnessKey, coins::get), firstScript.toString());
+
+            Transaction scriptSigKey = new Transaction();
+            scriptSigKey.setSegwitFlag(Transaction.DEFAULT_SEGWIT_FLAG);
+            scriptSigKey.addInput(firstCoin.getTxId(), 0, new Script(new byte[0]), new TransactionWitness(scriptSigKey, List.of(signature)));
+            scriptSigKey.addInput(Sha256Hash.ZERO_HASH, 0, getP2PKHScriptSig(secondKey), new TransactionWitness(scriptSigKey, List.of()));
+            Assertions.assertEquals(Sha256Hash.ZERO_HASH, PaymentCode.getDesignatedInput(scriptSigKey).getOutpoint().getHash());
+            Assertions.assertEquals(firstScript == p2pk, PaymentCode.isDesignatedPubKeyCommitted(scriptSigKey, coins::get), firstScript.toString());
+        }
+    }
+
+    @Test
+    public void testDesignatedInputAfterNonStandardScript() {
+        ECKey firstKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {1}));
+        ECKey secondKey = ECKey.fromPrivate(Sha256Hash.hash(new byte[] {2}));
+        byte[] signature = TransactionSignature.dummy(TransactionSignature.Type.ECDSA).encodeToBitcoin();
+
+        //A multisig script in all but its first chunk, which is a push where the count of signatures is expected
+        Transaction firstCoin = getCoin(new Script(Utils.hexToBytes("0101" + "21" + Utils.bytesToHex(firstKey.getPubKey()) + "51ae")));
+        Transaction secondCoin = getCoin(ScriptType.P2WPKH.getOutputScript(PolicyType.SINGLE_HD, secondKey));
+        Map<Sha256Hash, Transaction> coins = Map.of(firstCoin.getTxId(), firstCoin, secondCoin.getTxId(), secondCoin);
+
+        Transaction notification = new Transaction();
+        notification.setSegwitFlag(Transaction.DEFAULT_SEGWIT_FLAG);
+        notification.addInput(firstCoin.getTxId(), 0, new Script(new byte[0]), new TransactionWitness(notification, List.of()));
+        notification.addInput(secondCoin.getTxId(), 0, new Script(new byte[0]), new TransactionWitness(notification, List.of(signature, secondKey.getPubKey())));
+        Assertions.assertFalse(PaymentCode.isDesignatedPubKeyCommitted(notification, coins::get));
+    }
+
+    private static Transaction getCoin(Script outputScript) {
+        Transaction coin = new Transaction();
+        coin.addInput(Sha256Hash.ZERO_HASH, 0, new Script(new byte[0]));
+        coin.addOutput(10000L, outputScript);
+        return coin;
+    }
+
+    private static Script getP2PKHScriptSig(ECKey key) {
+        Script outputScript = ScriptType.P2PKH.getOutputScript(PolicyType.SINGLE_HD, key);
+        return ScriptType.P2PKH.getScriptSig(PolicyType.SINGLE_HD, outputScript, key, TransactionSignature.dummy(TransactionSignature.Type.ECDSA));
     }
 
     public static byte[] getNotificationPayload() {

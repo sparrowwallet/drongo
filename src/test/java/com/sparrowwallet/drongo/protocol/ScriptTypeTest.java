@@ -2,6 +2,7 @@ package com.sparrowwallet.drongo.protocol;
 
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.Network;
+import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -31,5 +32,16 @@ public class ScriptTypeTest {
         Assertions.assertEquals(ScriptType.P2TR.getDefaultDerivation(), ScriptType.P2TR.getDefaultDerivation(PolicyType.SINGLE_HD));
         Assertions.assertEquals(ScriptType.P2WSH.getDefaultDerivation(3), ScriptType.P2WSH.getDefaultDerivation(PolicyType.MULTI_HD, 3));
         Assertions.assertEquals(ScriptType.P2WPKH.getDefaultDerivation(), ScriptType.P2WPKH.getDefaultDerivation(null));
+    }
+
+    @Test
+    public void multisigScriptNeedsCountsOfKeysAndSignatures() {
+        String key = "21" + "02" + "11".repeat(32);
+
+        Assertions.assertTrue(ScriptType.MULTISIG.isScriptType(new Script(Utils.hexToBytes("51" + key + "51ae"))));
+        //A push or another opcode in place of either count
+        Assertions.assertFalse(ScriptType.MULTISIG.isScriptType(new Script(Utils.hexToBytes("0101" + key + "51ae"))));
+        Assertions.assertFalse(ScriptType.MULTISIG.isScriptType(new Script(Utils.hexToBytes("76" + key + "51ae"))));
+        Assertions.assertFalse(ScriptType.MULTISIG.isScriptType(new Script(Utils.hexToBytes("51" + key + "76ae"))));
     }
 }

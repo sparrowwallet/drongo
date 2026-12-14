@@ -948,6 +948,65 @@ public class WalletTest {
     }
 
     @Test
+    public void signedInputsVerifyWhereScriptTypesAreMixed() throws Exception {
+        PaymentCode payer = new PaymentCode("PM8TJTLJbPRGxSbc8EJi42Wrr6QbNSaSSVJ5Y3E4pbCYiTHUskHg13935Ubb7q8tx9GVbh2UuRnBc3WSyJHhUrw8KhprKnn9eDznYGieTzFcwQRya4GA");
+
+        //An output of a payment code wallet of each script type spent beside one of the wallet's own, a P2PKH input having an empty witness where the other input has one
+        for(ScriptType scriptType : PaymentCode.SEGWIT_SCRIPT_TYPES) {
+            for(ScriptType nestedScriptType : PaymentCode.SEGWIT_SCRIPT_TYPES) {
+                Wallet wallet = buildSigningWallet(scriptType, PolicyType.SINGLE_HD, 1);
+                Wallet nestedWallet = wallet.addChildWallet(payer, nestedScriptType, "payer");
+                nestedWallet.setStoredBlockHeight(800006);
+                nestedWallet.getNode(KeyPurpose.RECEIVE).fillToIndex(0);
+                addFunding(wallet);
+                addFunding(nestedWallet);
+
+                Transaction signed = new Transaction(createSignedTransaction(wallet, 1_500_000L).bitcoinSerialize());
+                Assertions.assertEquals(2, signed.getInputs().size());
+                Assertions.assertTrue(wallet.getUnsignedInputs(signed, txid -> getWalletTransactionBody(wallet, txid)).isEmpty(),
+                        nestedScriptType + " input beside " + scriptType + " input must verify");
+
+                Transaction altered = new Transaction(signed.bitcoinSerialize());
+                altered.getOutputs().getFirst().setScriptBytes(ScriptType.P2WPKH.getOutputScript(Utils.hexToBytes("bb00000000000000000000000000000000000022")).getProgram());
+                altered = new Transaction(altered.bitcoinSerialize());
+
+                Assertions.assertNotEquals(signed.getTxId(), altered.getTxId());
+                Assertions.assertEquals(2, wallet.getUnsignedInputs(altered, txid -> getWalletTransactionBody(wallet, txid)).size(),
+                        nestedScriptType + " input beside " + scriptType + " input must not verify once the outputs change");
+            }
+        }
+    }
+
+    @Test
+    public void signedInputVerifiesBesideAWitnessInputNotFromTheWallet() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2PKH, PolicyType.SINGLE_HD, 1);
+        WalletNode addressNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        Script outputScript = wallet.getOutputScript(addressNode);
+        Transaction funding = addFunding(wallet);
+
+        //A witness input of another wallet, as a payjoin adds, gives every input of the transaction a witness
+        Transaction transaction = new Transaction();
+        transaction.setVersion(2);
+        transaction.addInput(funding.getTxId(), 0, new Script(new byte[0]));
+        transaction.addInput(Sha256Hash.wrap("1100000000000000000000000000000000000000000000000000000000000000"), 0, new Script(new byte[0]),
+                new TransactionWitness(transaction, List.of(new byte[71], new byte[33])));
+        transaction.addOutput(900_000L, outputScript);
+
+        ECKey key = wallet.getKeystores().getFirst().getKey(addressNode);
+        ECDSASignature ecdsaSignature = key.signEcdsa(transaction.hashForLegacySignature(0, outputScript, SigHash.ALL));
+        TransactionSignature signature = new TransactionSignature(ecdsaSignature.r, ecdsaSignature.s, TransactionSignature.Type.ECDSA, SigHash.ALL.value);
+        transaction.getInputs().getFirst().setScriptBytes(ScriptType.P2PKH.getScriptSig(PolicyType.SINGLE_HD, outputScript, key, signature).getProgram());
+
+        Transaction signed = new Transaction(transaction.bitcoinSerialize());
+        Assertions.assertTrue(signed.getInputs().getFirst().hasWitness());
+        Assertions.assertTrue(wallet.getUnsignedInputs(signed, txid -> getWalletTransactionBody(wallet, txid)).isEmpty());
+
+        Transaction altered = new Transaction(signed.bitcoinSerialize());
+        altered.getOutputs().getFirst().setScriptBytes(ScriptType.P2WPKH.getOutputScript(Utils.hexToBytes("bb00000000000000000000000000000000000022")).getProgram());
+        Assertions.assertEquals(1, wallet.getUnsignedInputs(new Transaction(altered.bitcoinSerialize()), txid -> getWalletTransactionBody(wallet, txid)).size());
+    }
+
+    @Test
     public void taprootInputIsUnsignedWhereASpentTransactionIsUnknown() throws Exception {
         Wallet wallet = buildSigningWallet(ScriptType.P2TR, PolicyType.SINGLE_HD, 1);
         Transaction signed = createSignedTransaction(wallet);
@@ -1160,6 +1219,12 @@ public class WalletTest {
     }
 
     private Transaction createSignedTransaction(Wallet wallet) throws Exception {
+        addFunding(wallet);
+
+        return createSignedTransaction(wallet, 500_000L);
+    }
+
+    private Transaction addFunding(Wallet wallet) {
         WalletNode addressNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
 
         Transaction funding = new Transaction();
@@ -1168,8 +1233,13 @@ public class WalletTest {
         wallet.updateTransactions(Map.of(funding.getTxId(), new BlockTransaction(funding.getTxId(), 800000, new Date(), 0L, funding)));
         addressNode.getTransactionOutputs().add(new BlockTransactionHashIndex(funding.getTxId(), 800000, new Date(), 0L, 0, 1_000_000L));
 
+        return funding;
+    }
+
+    private Transaction createSignedTransaction(Wallet wallet, long amount) throws Exception {
+        WalletNode addressNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
         TransactionParameters params = new TransactionParameters(List.of(new PriorityUtxoSelector(800006)), Collections.emptyList(),
-                List.of(new Payment(wallet.getAddress(addressNode), "test", 500_000L, false)), Collections.emptyList(),
+                List.of(new Payment(wallet.getAddress(addressNode), "test", amount, false)), Collections.emptyList(),
                 Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, 800006, false, false, true);
         PSBT psbt = wallet.createWalletTransaction(params).createPSBT();
         wallet.sign(psbt);

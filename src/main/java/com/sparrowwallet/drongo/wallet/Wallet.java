@@ -1658,7 +1658,10 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 TransactionOutput spentTxo = inputTransaction.getOutputs().get((int)txInput.getOutpoint().getIndex());
 
                 Script signingScript = getSigningScript(txInput, spentTxo);
-                List<TransactionSignature> signatures = txInput.hasWitness() ? txInput.getWitness().getSignatures() : txInput.getScriptSig().getSignatures();
+                //Every input has a witness where any input of the transaction has one, empty for a non-witness input, so the script type spent decides where the signatures are
+                boolean segwit = Arrays.asList(WITNESS_TYPES).contains(signingWallet.getScriptType());
+                List<TransactionSignature> witnessSignatures = txInput.hasWitness() ? txInput.getWitness().getSignatures() : Collections.emptyList();
+                List<TransactionSignature> signatures = segwit ? witnessSignatures : txInput.getScriptSig().getSignatures();
                 Map<Byte, Sha256Hash> sigHashes = new HashMap<>();
 
                 for(ECKey sigPublicKey : keystoreKeysForNode.keySet()) {
@@ -1666,7 +1669,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                         Sha256Hash hash = sigHashes.computeIfAbsent(signature.sighashFlags, sigHashType -> {
                             if(signingWallet.getScriptType() == P2TR) {
                                 return transaction.hashForTaprootSignature(spentOutputs, txInput.getIndex(), !P2TR.isScriptType(signingScript), signingScript, sigHashType, null);
-                            } else if(txInput.hasWitness()) {
+                            } else if(segwit) {
                                 return transaction.hashForWitnessSignature(txInput.getIndex(), signingScript.getProgram(), spentTxo.getValue(), sigHashType);
                             } else {
                                 return transaction.hashForLegacySignature(txInput.getIndex(), signingScript.getProgram(), sigHashType);
