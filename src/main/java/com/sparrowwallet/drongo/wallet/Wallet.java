@@ -1055,7 +1055,8 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
      * @return the minimum viable value than the provided change output must have in order to not be dust
      */
     public long getDustThreshold(TransactionOutput output, Double feeRate) {
-        return getFee(output, feeRate, Transaction.DUST_RELAY_TX_FEE);
+        //What an input of this wallet costs to spend, but never less than the threshold of the nodes relaying the output, which do not consider it
+        return Math.max(getFee(output, feeRate, Transaction.DUST_RELAY_TX_FEE), ScriptType.getType(output.getScript()).getDustThreshold(output, feeRate));
     }
 
     /**
@@ -1177,8 +1178,19 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
             throw new InsufficientFundsException("Not enough combined value in all available UTXOs to send a transaction to send the provided payments at the user set fee" + (params.fee() == null ? " rate" : ""));
         }
 
+        WalletTransaction noChangeTransaction = null;
         while(true) {
-            List<Map<BlockTransactionHashIndex, WalletNode>> selectedUtxoSets = selectInputSets(params, availableTxos, valueRequiredAmt);
+            List<Map<BlockTransactionHashIndex, WalletNode>> selectedUtxoSets;
+            try {
+                selectedUtxoSets = selectInputSets(params, availableTxos, valueRequiredAmt);
+            } catch(InsufficientFundsException e) {
+                //Inputs that were enough to make the payments without change are not short of funds because none could be added to make the change worth creating
+                if(noChangeTransaction != null) {
+                    return noChangeTransaction;
+                }
+
+                throw e;
+            }
             Map<BlockTransactionHashIndex, WalletNode> selectedUtxos = new LinkedHashMap<>();
             selectedUtxoSets.forEach(selectedUtxos::putAll);
             long totalSelectedAmt = selectedUtxos.keySet().stream().mapToLong(BlockTransactionHashIndex::getValue).sum();
@@ -1298,9 +1310,27 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                     changeFeeRequiredAmt++;
                 }
 
+                setChangeAmts = getSetChangeAmounts(selectedUtxoSets, totalPaymentAmount, changeFeeRequiredAmt);
+                if(setChangeAmts.stream().anyMatch(amt -> amt < minChangeAmt)) {
+                    //The new fee has meant that one of the change outputs is now dust. We pay too high a fee without change, but change is dust when added.
+                    if(numSets > 1 && differenceAmt / changeVSize < noChangeFeeRate * 2) {
+                        //Maximize privacy. Pay a higher fee to keep multiple output sets, up to twice that of the transaction with change.
+                        return new WalletTransaction(this, transaction, params.utxoSelectors(), selectedUtxoSets, txPayments, outputs, differenceAmt);
+                    } else {
+                        //Maxmize efficiency. Increase value required from inputs and try again.
+                        if(numSets == 1 && noChangeTransaction == null) {
+                            //Should no more inputs be found, this is sent without change. A single set leaves less than the smallest change worth creating and
+                            //the fee for adding it, and the fewest inputs leave the least. Several sets can leave any amount, so are not sent this way
+                            noChangeTransaction = new WalletTransaction(this, transaction, params.utxoSelectors(), selectedUtxoSets, txPayments, outputs, differenceAmt);
+                        }
+
+                        valueRequiredAmt = totalSelectedAmt + 1;
+                        continue;
+                    }
+                }
+
                 //Add change output(s)
                 Map<WalletNode, Long> changeMap = new LinkedHashMap<>();
-                setChangeAmts = getSetChangeAmounts(selectedUtxoSets, totalPaymentAmount, changeFeeRequiredAmt);
                 if(policyType == PolicyType.SINGLE_SP) {
                     SilentPaymentAddress spChangeAddress = getSilentPaymentScanAddress().getChangeAddress().getSilentPaymentAddress();
                     for(Long setChangeAmt : setChangeAmts) {
@@ -1318,19 +1348,6 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                         outputs.add(new WalletTransaction.ChangeOutput(output, changeNode, setChangeAmt));
                         changeMap.put(changeNode, setChangeAmt);
                         changeNode = getFreshNode(getChangeKeyPurpose(), changeNode);
-                    }
-                }
-
-                if(setChangeAmts.stream().anyMatch(amt -> amt < minChangeAmt)) {
-                    //The new fee has meant that one of the change outputs is now dust. We pay too high a fee without change, but change is dust when added.
-                    //Recomputed rather than reusing noChangeVSize above, the change outputs having since been added
-                    if(numSets > 1 && differenceAmt / WalletTransaction.getVirtualSize(transaction, outputs) < noChangeFeeRate * 2) {
-                        //Maximize privacy. Pay a higher fee to keep multiple output sets.
-                        return new WalletTransaction(this, transaction, params.utxoSelectors(), selectedUtxoSets, txPayments, outputs, differenceAmt);
-                    } else {
-                        //Maxmize efficiency. Increase value required from inputs and try again.
-                        valueRequiredAmt = totalSelectedAmt + 1;
-                        continue;
                     }
                 }
 

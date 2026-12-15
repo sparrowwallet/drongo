@@ -1557,7 +1557,10 @@ public enum ScriptType {
      * @return the minimum viable value than the provided output must have in order to not be dust
      */
     public long getDustThreshold(TransactionOutput output, Double feeRate) {
-        return getFee(output, feeRate, Transaction.DUST_RELAY_TX_FEE);
+        //The nodes relaying an output do not consider how it will be spent: they take its input to be that of P2WPKH where the output pays to a witness
+        //program, and that of P2PKH where it does not. Their threshold is the one that decides whether a transaction with this output is relayed
+        int inputVbytes = List.of(P2WPKH, P2WSH, P2TR, P2A).contains(this) ? 32 + 4 + 1 + (107 / WITNESS_SCALE_FACTOR) + 4 : 32 + 4 + 1 + 107 + 4;
+        return (long)(feeRate * (output.getLength() + inputVbytes));
     }
 
     /**

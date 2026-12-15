@@ -6,6 +6,8 @@ import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.InvalidAddressException;
+import com.sparrowwallet.drongo.address.P2TRAddress;
+import com.sparrowwallet.drongo.address.P2WPKHAddress;
 import com.sparrowwallet.drongo.bip47.InvalidPaymentCodeException;
 import com.sparrowwallet.drongo.bip47.PaymentCode;
 import com.sparrowwallet.drongo.bip47.PaymentCodeTest;
@@ -594,6 +596,132 @@ public class WalletTest {
         List<OutputGroup> outputGroups = wallet.getGroupedUtxos(Collections.emptyList(), 1.0d, 1.0d, false);
         Assertions.assertEquals(1, outputGroups.size());
         Assertions.assertTrue(outputGroups.get(0).isSpendLast());
+    }
+
+    /**
+     * Change is not created where nodes would refuse to relay it as dust, whatever the wallet's own inputs cost to spend. Where they cost more than
+     * the input that rule assumes, the larger amount still applies.
+     */
+    @Test
+    public void changeDustThresholdIsNeverBelowThatOfRelayingNodes() throws MnemonicException {
+        Assertions.assertEquals(546, changeDustThreshold(buildSigningWallet(ScriptType.P2PKH)));
+        Assertions.assertEquals(540, changeDustThreshold(buildSigningWallet(ScriptType.P2SH_P2WPKH)));
+        Assertions.assertEquals(297, changeDustThreshold(buildSigningWallet(ScriptType.P2WPKH)));
+        Assertions.assertEquals(330, changeDustThreshold(buildSigningWallet(ScriptType.P2TR)));
+        Assertions.assertEquals(975, changeDustThreshold(buildMultisigWallet(ScriptType.P2SH, 3)));
+        Assertions.assertEquals(540, changeDustThreshold(buildMultisigWallet(ScriptType.P2SH_P2WSH, 3)));
+        Assertions.assertEquals(441, changeDustThreshold(buildMultisigWallet(ScriptType.P2WSH, 3)));
+    }
+
+    private static long changeDustThreshold(Wallet wallet) {
+        TransactionOutput changeOutput = new TransactionOutput(new Transaction(), 1L, wallet.getNode(KeyPurpose.CHANGE).getOutputScript());
+        return wallet.getDustThreshold(changeOutput, Transaction.DUST_RELAY_TX_FEE);
+    }
+
+    @Test
+    public void addsAnInputWhereChangeWouldBeDustToRelayingNodes() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2TR);
+        wallet.setStoredBlockHeight(800006);
+        wallet.getNode(KeyPurpose.RECEIVE).fillToIndex(1);
+        //The selector takes the more recent coin first, which alone pays for change of 320 sats
+        long[] values = {10475L, 5000L};
+        int[] heights = {800000, 700000};
+        for(WalletNode addressNode : wallet.getNode(KeyPurpose.RECEIVE).getChildren().stream().filter(node -> node.getIndex() < values.length).toList()) {
+            int index = addressNode.getIndex();
+            Transaction funding = new Transaction();
+            funding.addInput(Sha256Hash.ZERO_HASH, index, new Script(new byte[0]));
+            funding.addOutput(values[index], wallet.getAddress(addressNode));
+            wallet.updateTransactions(Map.of(funding.getTxId(), new BlockTransaction(funding.getTxId(), heights[index], new Date(), 0L, funding)));
+            addressNode.getTransactionOutputs().add(new BlockTransactionHashIndex(funding.getTxId(), heights[index], new Date(), 0L, 0, values[index]));
+        }
+
+        WalletTransaction walletTransaction = createSpendingTransaction(wallet, new Payment(new P2TRAddress(new byte[32]), "payment", 10000L, false), 1.0d);
+
+        Assertions.assertEquals(2, walletTransaction.getTransaction().getInputs().size());
+        Assertions.assertEquals(List.of(15475L - 10000L - walletTransaction.getFee()), List.copyOf(walletTransaction.getChangeMap().values()));
+    }
+
+    @Test
+    public void paysChangeToTheFeeWhereItWouldBeDustAndThereIsNoOtherInput() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2TR);
+        wallet.setStoredBlockHeight(800006);
+        fundReceiveNodes(wallet, 10475L);
+
+        //The coin pays for change of 320 sats, and there is no other to add to it
+        WalletTransaction walletTransaction = createSpendingTransaction(wallet, new Payment(new P2TRAddress(new byte[32]), "payment", 10000L, false), 1.0d);
+
+        Assertions.assertTrue(walletTransaction.getChangeMap().isEmpty());
+        Assertions.assertEquals(List.of(10000L), walletTransaction.getTransaction().getOutputs().stream().map(TransactionOutput::getValue).toList());
+        Assertions.assertEquals(475L, walletTransaction.getFee());
+    }
+
+    @Test
+    public void keepsTwoInputSetsWithoutChangeWhereItWouldBeDust() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH);
+        wallet.setStoredBlockHeight(800006);
+        wallet.getNode(KeyPurpose.RECEIVE).fillToIndex(1);
+        fundReceiveNodes(wallet, 100875L, 100875L);
+
+        //Each set pays for change of 355 sats before the change outputs are added, and of 200 sats after
+        List<Payment> payments = List.of(new Payment(new P2WPKHAddress(new byte[20]), "payment", 100000L, false));
+        List<UtxoSelector> selectors = List.of(new StonewallUtxoSelector(ScriptType.P2WPKH, wallet.getNoInputsFee(payments, 5.0d)));
+        TransactionParameters params = new TransactionParameters(selectors, Collections.emptyList(), payments, Collections.emptyList(), Collections.emptySet(),
+                5.0d, 1.0d, 1.0d, null, 800006, false, false, true);
+        WalletTransaction walletTransaction = wallet.createWalletTransaction(params);
+
+        Assertions.assertEquals(2, walletTransaction.getTransaction().getInputs().size());
+        Assertions.assertEquals(List.of(100000L, 100000L), walletTransaction.getTransaction().getOutputs().stream().map(TransactionOutput::getValue).toList());
+        Assertions.assertTrue(walletTransaction.getChangeMap().isEmpty());
+        Assertions.assertEquals(1750L, walletTransaction.getFee());
+    }
+
+    @Test
+    public void keepsTwoInputSetsWithoutChangeAtLessThanTwiceTheFeeWithChange() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH);
+        wallet.setStoredBlockHeight(800006);
+        wallet.getNode(KeyPurpose.RECEIVE).fillToIndex(1);
+        fundReceiveNodes(wallet, 100971L, 101120L);
+
+        //One set pays for change of 296 sats once the change outputs are added, and there are no other inputs for any selector to add
+        List<Payment> payments = List.of(new Payment(new P2WPKHAddress(new byte[20]), "payment", 100000L, false));
+        long noInputsFee = wallet.getNoInputsFee(payments, 5.0d);
+        List<UtxoSelector> selectors = List.of(new StonewallUtxoSelector(ScriptType.P2WPKH, noInputsFee), new BnBUtxoSelector(noInputsFee, wallet.getCostOfChange(5.0d, 1.0d)),
+                new KnapsackUtxoSelector(noInputsFee));
+        TransactionParameters params = new TransactionParameters(selectors, Collections.emptyList(), payments, Collections.emptyList(), Collections.emptySet(),
+                5.0d, 1.0d, 1.0d, null, 800006, false, false, true);
+        WalletTransaction walletTransaction = wallet.createWalletTransaction(params);
+
+        Assertions.assertEquals(2, walletTransaction.getTransaction().getInputs().size());
+        Assertions.assertEquals(List.of(100000L, 100000L), walletTransaction.getTransaction().getOutputs().stream().map(TransactionOutput::getValue).toList());
+        Assertions.assertTrue(walletTransaction.getChangeMap().isEmpty());
+        Assertions.assertEquals(2091L, walletTransaction.getFee());
+    }
+
+    @Test
+    public void doesNotPayTheExcessOfTwoInputSetsToTheFee() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH);
+        wallet.setStoredBlockHeight(800006);
+        wallet.getNode(KeyPurpose.RECEIVE).fillToIndex(1);
+        fundReceiveNodes(wallet, 200000L, 100560L);
+
+        //One set has far more than the payment needs and the other does not pay for its share of the fee with change, and there are no other inputs
+        List<Payment> payments = List.of(new Payment(new P2WPKHAddress(new byte[20]), "payment", 100000L, false));
+        List<UtxoSelector> selectors = List.of(new StonewallUtxoSelector(ScriptType.P2WPKH, wallet.getNoInputsFee(payments, 5.0d)));
+        TransactionParameters params = new TransactionParameters(selectors, Collections.emptyList(), payments, Collections.emptyList(), Collections.emptySet(),
+                5.0d, 1.0d, 1.0d, null, 800006, false, false, true);
+
+        Assertions.assertThrows(InsufficientFundsException.class, () -> wallet.createWalletTransaction(params));
+    }
+
+    private static void fundReceiveNodes(Wallet wallet, long... values) {
+        for(WalletNode addressNode : wallet.getNode(KeyPurpose.RECEIVE).getChildren().stream().filter(node -> node.getIndex() < values.length).toList()) {
+            long value = values[addressNode.getIndex()];
+            Transaction funding = new Transaction();
+            funding.addInput(Sha256Hash.ZERO_HASH, addressNode.getIndex(), new Script(new byte[0]));
+            funding.addOutput(value, wallet.getAddress(addressNode));
+            wallet.updateTransactions(Map.of(funding.getTxId(), new BlockTransaction(funding.getTxId(), 800000, new Date(), 0L, funding)));
+            addressNode.getTransactionOutputs().add(new BlockTransactionHashIndex(funding.getTxId(), 800000, new Date(), 0L, 0, value));
+        }
     }
 
     private Wallet buildMultisigWallet(ScriptType scriptType, int cosigners) throws MnemonicException {
