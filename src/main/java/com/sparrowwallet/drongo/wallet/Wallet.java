@@ -1145,6 +1145,42 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         return null;
     }
 
+    /**
+     * Returns the txids of the unconfirmed wallet transactions descending from the given transaction, which are replaced along with it
+     *
+     * @param txid the transaction to be replaced
+     * @return the txids of its unconfirmed descendants, including those not held by the wallet
+     */
+    public Set<Sha256Hash> getUnconfirmedDescendantTxids(Sha256Hash txid) {
+        Map<Sha256Hash, Set<Sha256Hash>> childTxids = new HashMap<>();
+        for(BlockTransactionHashIndex txo : getWalletTxos().keySet()) {
+            if(txo.getSpentBy() != null) {
+                childTxids.computeIfAbsent(txo.getHash(), parentTxid -> new LinkedHashSet<>()).add(txo.getSpentBy().getHash());
+            }
+        }
+        //A descendant may spend an output that does not belong to the wallet, where it pays the wallet in turn
+        for(BlockTransaction blockTransaction : getWalletTransactions().values()) {
+            if(blockTransaction.getHeight() <= 0) {
+                for(HashIndex spending : blockTransaction.getSpending()) {
+                    childTxids.computeIfAbsent(spending.getHash(), parentTxid -> new LinkedHashSet<>()).add(blockTransaction.getHash());
+                }
+            }
+        }
+
+        Set<Sha256Hash> descendantTxids = new LinkedHashSet<>();
+        Deque<Sha256Hash> parentTxids = new ArrayDeque<>(List.of(txid));
+        while(!parentTxids.isEmpty()) {
+            for(Sha256Hash childTxid : childTxids.getOrDefault(parentTxids.pop(), Collections.emptySet())) {
+                BlockTransaction child = getWalletTransaction(childTxid);
+                if((child == null || child.getHeight() <= 0) && descendantTxids.add(childTxid)) {
+                    parentTxids.push(childTxid);
+                }
+            }
+        }
+
+        return descendantTxids;
+    }
+
     public Map<Sha256Hash, BlockTransaction> getWalletTransactions() {
         Map<Sha256Hash, BlockTransaction> allTransactions = new HashMap<>(transactions);
         for(Wallet childWallet : getChildWallets()) {

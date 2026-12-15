@@ -27,24 +27,24 @@ public class PresetUtxoSelector extends SingleSetUtxoSelector {
         this.requireAll = requireAll;
     }
 
+    public PresetUtxoSelector copy() {
+        PresetUtxoSelector copy = new PresetUtxoSelector(new ArrayList<>(presetUtxos), maintainOrder, requireAll);
+        copy.getExcludedUtxos().addAll(excludedUtxos);
+        return copy;
+    }
+
     @Override
     public Collection<BlockTransactionHashIndex> select(long targetValue, Collection<OutputGroup> candidates) {
         List<BlockTransactionHashIndex> flattenedCandidates = candidates.stream().flatMap(outputGroup -> outputGroup.getUtxos().stream()).collect(Collectors.toList());
         List<BlockTransactionHashIndex> utxos = new ArrayList<>();
 
-        //Don't use equals() here as we don't want to consider height which may change as txes are confirmed
-        for(BlockTransactionHashIndex candidate : flattenedCandidates) {
-            for(BlockTransactionHashIndex presetUtxo : presetUtxos) {
-                if(candidate.getHash().equals(presetUtxo.getHash()) && candidate.getIndex() == presetUtxo.getIndex()) {
-                    utxos.add(candidate);
-                }
-            }
+        //Don't use equals() here as we don't want to consider height which may change as txes are confirmed, and return the candidates as they carry the current height
+        for(BlockTransactionHashIndex presetUtxo : presetUtxos) {
+            flattenedCandidates.stream().filter(candidate -> candidate.getHash().equals(presetUtxo.getHash()) && candidate.getIndex() == presetUtxo.getIndex())
+                    .findFirst().ifPresent(utxos::add);
         }
 
-        Set<BlockTransactionHashIndex> utxosSet = new HashSet<>(utxos);
-        if(maintainOrder && utxosSet.containsAll(presetUtxos)) {
-            return presetUtxos;
-        } else if(requireAll && !utxosSet.containsAll(presetUtxos)) {
+        if(requireAll && utxos.size() < presetUtxos.size()) {
             return Collections.emptyList();
         }
 

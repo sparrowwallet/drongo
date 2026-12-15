@@ -294,6 +294,82 @@ public class WalletTest {
     }
 
     @Test
+    public void replacedTransactionDescendantOutputsAreNotSpendable() throws MnemonicException {
+        Wallet wallet = getSingleSigWallet();
+        WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+
+        Transaction funding = new Transaction();
+        funding.addInput(Sha256Hash.wrap("1111111111111111111111111111111111111111111111111111111111111111"), 0, new Script(new byte[0]));
+        funding.addOutput(50_000, node.getOutputScript());
+        funding.addOutput(20_000, node.getOutputScript());
+
+        Transaction replaced = new Transaction();
+        replaced.addInput(funding.getTxId(), 0, new Script(new byte[0]));
+        replaced.addOutput(40_000, node.getOutputScript());
+
+        Transaction child = new Transaction();
+        child.addInput(replaced.getTxId(), 0, new Script(new byte[0]));
+        child.addOutput(30_000, node.getOutputScript());
+
+        Transaction grandchild = new Transaction();
+        grandchild.addInput(child.getTxId(), 0, new Script(new byte[0]));
+        grandchild.addOutput(25_000, node.getOutputScript());
+
+        wallet.updateTransactions(Map.of(funding.getTxId(), new BlockTransaction(funding.getTxId(), 100, null, null, funding),
+                replaced.getTxId(), new BlockTransaction(replaced.getTxId(), 0, null, null, replaced),
+                child.getTxId(), new BlockTransaction(child.getTxId(), 0, null, null, child),
+                grandchild.getTxId(), new BlockTransaction(grandchild.getTxId(), 0, null, null, grandchild)));
+        BlockTransactionHashIndex replacedInput = new BlockTransactionHashIndex(funding.getTxId(), 100, null, null, 0, 50_000,
+                new BlockTransactionHashIndex(replaced.getTxId(), 0, null, null, 0, 50_000));
+        BlockTransactionHashIndex otherUtxo = new BlockTransactionHashIndex(funding.getTxId(), 100, null, null, 1, 20_000);
+        BlockTransactionHashIndex replacedOutput = new BlockTransactionHashIndex(replaced.getTxId(), 0, null, null, 0, 40_000,
+                new BlockTransactionHashIndex(child.getTxId(), 0, null, null, 0, 40_000));
+        BlockTransactionHashIndex childOutput = new BlockTransactionHashIndex(child.getTxId(), 0, null, null, 0, 30_000,
+                new BlockTransactionHashIndex(grandchild.getTxId(), 0, null, null, 0, 30_000));
+        BlockTransactionHashIndex grandchildUtxo = new BlockTransactionHashIndex(grandchild.getTxId(), 0, null, null, 0, 25_000);
+        node.updateTransactionOutputs(wallet, Set.of(replacedInput, otherUtxo, replacedOutput, childOutput, grandchildUtxo));
+
+        Set<Sha256Hash> descendantTxids = wallet.getUnconfirmedDescendantTxids(replaced.getTxId());
+        Assertions.assertEquals(Set.of(child.getTxId(), grandchild.getTxId()), descendantTxids);
+        Assertions.assertTrue(wallet.getUnconfirmedDescendantTxids(grandchild.getTxId()).isEmpty());
+
+        Assertions.assertEquals(Set.of(replacedInput, otherUtxo, grandchildUtxo), wallet.getWalletTxos(List.of(new SpentTxoFilter(replaced.getTxId()))).keySet());
+        Assertions.assertEquals(Set.of(replacedInput, otherUtxo), wallet.getWalletTxos(List.of(new SpentTxoFilter(replaced.getTxId(), descendantTxids))).keySet());
+    }
+
+    @Test
+    public void replacedTransactionDescendantsThroughAnotherOutputAreNotSpendable() throws MnemonicException {
+        Wallet wallet = getSingleSigWallet();
+        WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        Script otherScript = ScriptType.P2WPKH.getOutputScript(new byte[20]);
+
+        Transaction funding = new Transaction();
+        funding.addInput(Sha256Hash.wrap("1111111111111111111111111111111111111111111111111111111111111111"), 0, new Script(new byte[0]));
+        funding.addOutput(50_000, node.getOutputScript());
+
+        //The replaced transaction pays another, who spends the payment and pays the wallet in turn
+        Transaction replaced = new Transaction();
+        replaced.addInput(funding.getTxId(), 0, new Script(new byte[0]));
+        replaced.addOutput(40_000, otherScript);
+
+        Transaction child = new Transaction();
+        child.addInput(replaced.getTxId(), 0, new Script(new byte[0]));
+        child.addOutput(30_000, node.getOutputScript());
+
+        wallet.updateTransactions(Map.of(funding.getTxId(), new BlockTransaction(funding.getTxId(), 100, null, null, funding),
+                replaced.getTxId(), new BlockTransaction(replaced.getTxId(), 0, null, null, replaced),
+                child.getTxId(), new BlockTransaction(child.getTxId(), 0, null, null, child)));
+        BlockTransactionHashIndex replacedInput = new BlockTransactionHashIndex(funding.getTxId(), 100, null, null, 0, 50_000,
+                new BlockTransactionHashIndex(replaced.getTxId(), 0, null, null, 0, 50_000));
+        BlockTransactionHashIndex childUtxo = new BlockTransactionHashIndex(child.getTxId(), 0, null, null, 0, 30_000);
+        node.updateTransactionOutputs(wallet, Set.of(replacedInput, childUtxo));
+
+        Set<Sha256Hash> descendantTxids = wallet.getUnconfirmedDescendantTxids(replaced.getTxId());
+        Assertions.assertEquals(Set.of(child.getTxId()), descendantTxids);
+        Assertions.assertEquals(Set.of(replacedInput), wallet.getWalletTxos(List.of(new SpentTxoFilter(replaced.getTxId(), descendantTxids))).keySet());
+    }
+
+    @Test
     public void walletTxoMatchesInputsAndOutputsByOutpoint() throws MnemonicException {
         DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
         Wallet wallet = new Wallet();
