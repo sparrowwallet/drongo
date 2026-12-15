@@ -286,7 +286,7 @@ public class Transaction extends ChildMessage {
 
     private void parseInputs() {
         long numInputs = readVarInt();
-        if(numInputs < 0) {
+        if(numInputs < 0 || (numInputs == 0 && !segwit)) {
             throw new ProtocolException("Invalid input count: " + numInputs);
         }
         inputs = new ArrayList<>((int)Math.min(numInputs, Utils.MAX_INITIAL_ARRAY_LENGTH));

@@ -13,6 +13,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 public class WalletNode extends Persistable implements Comparable<WalletNode> {
+    private static final List<String> OUTPUT_LABEL_SUFFIXES = List.of(" (received)", " (change)", " (sent)");
+
     private final String derivationPath;
     private String label;
     private Address address;
@@ -199,7 +201,7 @@ public class WalletNode extends Persistable implements Comparable<WalletNode> {
         Set<HashIndex> updatedOutpoints = updatedOutputs.stream().map(txo -> new HashIndex(txo.getHash(), txo.getIndex())).collect(Collectors.toSet());
         for(BlockTransactionHashIndex oldTxo : transactionOutputs) {
             if(!updatedOutpoints.contains(new HashIndex(oldTxo.getHash(), oldTxo.getIndex()))) {
-                if(oldTxo.getLabel() != null && !oldTxo.getLabel().isEmpty()) {
+                if(oldTxo.getLabel() != null && !oldTxo.getLabel().isEmpty() && !isLabelFromAddress(oldTxo.getLabel())) {
                     wallet.getDetachedLabels().put(oldTxo.getHash().toString() + "<" + oldTxo.getIndex(), oldTxo.getLabel());
                 }
 
@@ -215,6 +217,13 @@ public class WalletNode extends Persistable implements Comparable<WalletNode> {
 
         transactionOutputs.clear();
         transactionOutputs.addAll(updatedOutputs);
+    }
+
+    /**
+     * Whether the label is the one an output of this address takes from the label of the address. It is given to the output again whenever it returns to the history.
+     */
+    public boolean isLabelFromAddress(String outputLabel) {
+        return label != null && !label.isEmpty() && OUTPUT_LABEL_SUFFIXES.stream().anyMatch(suffix -> (label + suffix).equals(outputLabel));
     }
 
     public Set<BlockTransactionHashIndex> getUnspentTransactionOutputs() {

@@ -21,6 +21,7 @@ import java.security.SecureRandom;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.sparrowwallet.drongo.protocol.ScriptType.*;
 import static com.sparrowwallet.drongo.protocol.Transaction.WITNESS_SCALE_FACTOR;
@@ -472,6 +473,114 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         if(!transactions.isEmpty()) {
             birthDate = transactions.values().stream().map(BlockTransactionHash::getDate).filter(Objects::nonNull).min(Date::compareTo).orElse(birthDate);
         }
+    }
+
+    /**
+     * Removes the unconfirmed transactions no output of this wallet refers to. The label of one removed is kept for its return unless it was taken from the addresses it pays.
+     *
+     * @return the transactions removed
+     */
+    public synchronized Map<Sha256Hash, BlockTransaction> removeUnusedTransactions() {
+        if(transactions.values().stream().noneMatch(blkTx -> blkTx.getHeight() <= 0)) {
+            return Collections.emptyMap();
+        }
+
+        Set<Sha256Hash> outputTransactions = getOutputTransactionHashes();
+        Map<Sha256Hash, BlockTransaction> removed = new HashMap<>();
+        for(Map.Entry<Sha256Hash, BlockTransaction> entry : transactions.entrySet()) {
+            if(entry.getValue().getHeight() <= 0 && !outputTransactions.contains(entry.getKey())) {
+                removed.put(entry.getKey(), entry.getValue());
+            }
+        }
+
+        if(!removed.isEmpty()) {
+            transactions.keySet().removeAll(removed.keySet());
+            detachLabels(removed.values().stream(), detachedLabels, getLabelledAddressNodes(false));
+        }
+
+        return removed;
+    }
+
+    /**
+     * Keeps the labels of transactions that were stored for this wallet and are not loaded, as no output of it refers to them, and removes the labels that were kept
+     * for their outputs, other than where a label was taken from the address paid. The addresses of the wallet are those that were stored with it.
+     *
+     * @param unusedTransactions the transactions, read as each is reached
+     * @param detachedLabels the labels kept for the wallet, as stored
+     * @return whether the labels were changed
+     */
+    public boolean detachLabels(Stream<BlockTransaction> unusedTransactions, Map<String, String> detachedLabels) {
+        return detachLabels(unusedTransactions, detachedLabels, getLabelledAddressNodes(true));
+    }
+
+    private boolean detachLabels(Stream<BlockTransaction> removedTransactions, Map<String, String> detachedLabels, Map<Script, WalletNode> labelledAddressNodes) {
+        boolean changed = false;
+        for(Iterator<BlockTransaction> iter = removedTransactions.iterator(); iter.hasNext(); ) {
+            BlockTransaction blkTx = iter.next();
+            List<WalletNode> paidNodes = Collections.emptyList();
+            if(labelledAddressNodes != null && blkTx.getTransaction() != null) {
+                paidNodes = blkTx.getTransaction().getOutputs().stream().map(txOutput -> labelledAddressNodes.get(txOutput.getScript())).toList();
+            }
+
+            //A transaction without a label takes that of the first labelled address paying it to return, so its label is taken from them only where they all have it
+            String label = blkTx.getLabel();
+            if(label != null && !label.isEmpty() && !paidNodes.stream().filter(Objects::nonNull).map(WalletNode::getLabel).collect(Collectors.toSet()).equals(Set.of(label))) {
+                changed |= !label.equals(detachedLabels.put(blkTx.getHashAsString(), label));
+            }
+
+            for(int i = 0; i < paidNodes.size(); i++) {
+                String outputLabel = detachedLabels.get(blkTx.getHashAsString() + "<" + i);
+                if(outputLabel != null && paidNodes.get(i) != null && paidNodes.get(i).isLabelFromAddress(outputLabel)) {
+                    detachedLabels.remove(blkTx.getHashAsString() + "<" + i);
+                    changed = true;
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    /**
+     * The labelled addresses of this wallet by output script, or null where they are to be those stored with it and the address of one was not.
+     */
+    private Map<Script, WalletNode> getLabelledAddressNodes(boolean stored) {
+        Map<Script, WalletNode> labelledAddressNodes = new HashMap<>();
+        for(WalletNode purposeNode : purposeNodes) {
+            for(WalletNode addressNode : purposeNode.getChildren()) {
+                if(addressNode.getLabel() != null && !addressNode.getLabel().isEmpty()) {
+                    if(stored && addressNode.getAddressData() == null) {
+                        return null;
+                    }
+
+                    labelledAddressNodes.put(addressNode.getOutputScript(), addressNode);
+                }
+            }
+        }
+
+        return labelledAddressNodes;
+    }
+
+    /**
+     * The transactions the outputs of this wallet refer to, each as the transaction that pays an output or the transaction that spends it
+     */
+    public Set<Sha256Hash> getOutputTransactionHashes() {
+        Set<Sha256Hash> hashes = new HashSet<>();
+        for(WalletNode purposeNode : purposeNodes) {
+            List<WalletNode> nodes = new ArrayList<>(purposeNode.getChildren());
+            nodes.add(purposeNode);
+            for(WalletNode node : nodes) {
+                synchronized(node) {
+                    for(BlockTransactionHashIndex output : node.getTransactionOutputs()) {
+                        hashes.add(output.getHash());
+                        if(output.isSpent()) {
+                            hashes.add(output.getSpentBy().getHash());
+                        }
+                    }
+                }
+            }
+        }
+
+        return hashes;
     }
 
     public Map<String, String> getDetachedLabels() {
@@ -1508,7 +1617,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
 
     public boolean allInputsFromWallet(Map<Sha256Hash, BlockTransaction> walletTransactions, Map<BlockTransactionHashIndex, WalletNode> walletTxos, Sha256Hash txId) {
         BlockTransaction utxoBlkTx = walletTransactions.get(txId);
-        if(utxoBlkTx == null) {
+        if(utxoBlkTx == null || utxoBlkTx.getTransaction() == null) {
             //Provided txId was not a wallet transaction
             return false;
         }
@@ -1516,7 +1625,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         for(int i = 0; i < utxoBlkTx.getTransaction().getInputs().size(); i++) {
             TransactionInput utxoTxInput = utxoBlkTx.getTransaction().getInputs().get(i);
             BlockTransaction prevBlkTx = walletTransactions.get(utxoTxInput.getOutpoint().getHash());
-            if(prevBlkTx == null) {
+            if(prevBlkTx == null || prevBlkTx.getTransaction() == null || prevBlkTx.getTransaction().getOutputs().size() <= utxoTxInput.getOutpoint().getIndex()) {
                 return false;
             }
 
@@ -1534,7 +1643,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
 
     private boolean isNotificationChange(Map<Sha256Hash, BlockTransaction> walletTransactions, Sha256Hash txId) {
         BlockTransaction utxoBlkTx = walletTransactions.get(txId);
-        if(utxoBlkTx == null) {
+        if(utxoBlkTx == null || utxoBlkTx.getTransaction() == null) {
             return false;
         }
 
@@ -1563,8 +1672,8 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         for(Map.Entry<BlockTransactionHashIndex, WalletNode> utxo : availableTxos.entrySet()) {
             int inputWeightUnits = cachedInputWeightUnits.computeIfAbsent(utxo.getValue().getWallet(), Wallet::getInputWeightUnits);
             long minInputValue = (long)Math.ceil(feeRate * inputWeightUnits / WITNESS_SCALE_FACTOR);
-            if(utxo.getKey().getValue() > minInputValue) {
-                Transaction prevTx = getWalletTransaction(utxo.getKey().getHash()).getTransaction();
+            Transaction prevTx = getWalletTransactionBody(utxo.getKey().getHash());
+            if(utxo.getKey().getValue() > minInputValue && prevTx != null && prevTx.getOutputs().size() > utxo.getKey().getIndex()) {
                 TransactionOutput prevTxOut = prevTx.getOutputs().get((int)utxo.getKey().getIndex());
                 addDummySpendingInput(transaction, utxo.getValue(), prevTxOut);
                 maxInputValue += utxo.getKey().getValue();
@@ -2368,9 +2477,22 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     private Map<String, String> getDetachedLabels(boolean includeAddresses) {
+        //A transaction without a label takes that of the first labelled address paying it to return to the history, so its label is theirs only where they all have it
+        Map<Sha256Hash, Set<String>> addressLabels = new HashMap<>();
+        for(WalletNode purposeNode : purposeNodes) {
+            for(WalletNode addressNode : purposeNode.getChildren()) {
+                if(addressNode.getLabel() != null && !addressNode.getLabel().isEmpty()) {
+                    for(BlockTransactionHashIndex output : addressNode.getTransactionOutputs()) {
+                        addressLabels.computeIfAbsent(output.getHash(), txid -> new HashSet<>()).add(addressNode.getLabel());
+                    }
+                }
+            }
+        }
+
         Map<String, String> labels = new HashMap<>();
         for(BlockTransaction blockTransaction : transactions.values()) {
-            if(blockTransaction.getLabel() != null && !blockTransaction.getLabel().isEmpty()) {
+            if(blockTransaction.getLabel() != null && !blockTransaction.getLabel().isEmpty()
+                    && !addressLabels.getOrDefault(blockTransaction.getHash(), Collections.emptySet()).equals(Set.of(blockTransaction.getLabel()))) {
                 labels.put(blockTransaction.getHashAsString(), blockTransaction.getLabel());
             }
         }
@@ -2382,7 +2504,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 }
 
                 for(BlockTransactionHashIndex output : addressNode.getTransactionOutputs()) {
-                    if(output.getLabel() != null && !output.getLabel().isEmpty()) {
+                    if(output.getLabel() != null && !output.getLabel().isEmpty() && !addressNode.isLabelFromAddress(output.getLabel())) {
                         labels.put(output.getHash().toString() + "<" + output.getIndex(), output.getLabel());
                     }
 

@@ -50,6 +50,25 @@ public class TransactionTest {
     }
 
     @Test
+    public void inputCountOfZeroInLongerEncodingThrowsProtocolException() {
+        //A count of no inputs is only read as the single zero byte it is written as
+        String outputs = "01" + "3930000000000000" + "1976a914000000000000000000000000000000000000000088ac";
+        for(String inputCount : new String[] {"fd0000", "fe00000000", "ff0000000000000000"}) {
+            String noInputs = "02000000" + inputCount + outputs + "00000000";
+            Assertions.assertThrows(ProtocolException.class, () -> new Transaction(Utils.hexToBytes(noInputs)), "Input count " + inputCount);
+        }
+
+        //Any other count in a longer encoding is written in its shortest form, which parses as the same transaction
+        String input = PREV_TXID + "01000000" + "00" + "ffffffff";
+        String oneInput = "02000000" + "01" + input + outputs + "00000000";
+        for(String inputCount : new String[] {"01", "fd0100", "fe01000000", "ff0100000000000000"}) {
+            Transaction transaction = new Transaction(Utils.hexToBytes("02000000" + inputCount + input + outputs + "00000000"));
+            Assertions.assertEquals(oneInput, Utils.bytesToHex(transaction.bitcoinSerialize()), "Input count " + inputCount);
+            Assertions.assertEquals(transaction.getTxId(), new Transaction(transaction.bitcoinSerialize()).getTxId());
+        }
+    }
+
+    @Test
     public void witnessPushCountBeyondIntRangeThrowsProtocolException() {
         //A witness push size was cast to a negative int before being read
         String pushSizeBeyondIntRange = "02000000" + "0001" + "01" + PREV_TXID + "01000000" + "00" + "ffffffff" +

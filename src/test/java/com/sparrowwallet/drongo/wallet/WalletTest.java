@@ -29,10 +29,12 @@ import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.Currency;
 import java.util.Date;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 
 public class WalletTest {
     //An unrelated silent payments wallet to send to
@@ -71,6 +73,224 @@ public class WalletTest {
         Assertions.assertEquals(Status.FROZEN, returnedFrozen.getStatus());
         Assertions.assertEquals("spend", returnedSpentBy.getLabel());
         Assertions.assertTrue(wallet.getDetachedLabels().isEmpty());
+    }
+
+    private static Wallet getSingleSigWallet() throws MnemonicException {
+        DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, wallet.getScriptType().getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+        wallet.setStoredBlockHeight(800000);
+
+        return wallet;
+    }
+
+    @Test
+    public void outputMissingFromUpdateKeepsOnlyLabelsNotTakenFromAddress() throws MnemonicException {
+        Wallet wallet = getSingleSigWallet();
+        WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        node.setLabel("rent");
+
+        Transaction payment = new Transaction();
+        payment.addInput(Sha256Hash.wrap("3333333333333333333333333333333333333333333333333333333333333333"), 0, new Script(new byte[0]));
+        payment.addOutput(10_000, node.getOutputScript());
+        payment.addOutput(20_000, node.getOutputScript());
+        payment.addOutput(30_000, node.getOutputScript());
+        Sha256Hash hash = payment.getTxId();
+        BlockTransaction blockTransaction = new BlockTransaction(hash, 100, null, null, payment);
+        blockTransaction.setLabel("rent");
+        wallet.updateTransactions(Map.of(hash, blockTransaction));
+
+        BlockTransactionHashIndex fromAddress = new BlockTransactionHashIndex(hash, 100, null, null, 0, 10_000);
+        fromAddress.setLabel("rent (received)");
+        fromAddress.setStatus(Status.FROZEN);
+        BlockTransactionHashIndex entered = new BlockTransactionHashIndex(hash, 100, null, null, 1, 20_000);
+        entered.setLabel("deposit (received)");
+        BlockTransactionHashIndex otherSuffix = new BlockTransactionHashIndex(hash, 100, null, null, 2, 30_000);
+        otherSuffix.setLabel("rent (input)");
+        node.updateTransactionOutputs(wallet, Set.of(fromAddress, entered, otherSuffix));
+
+        node.updateTransactionOutputs(wallet, Collections.emptySet());
+        Assertions.assertEquals(Map.of(hash + ":0", "FROZEN", hash + "<1", "deposit (received)", hash + "<2", "rent (input)"), wallet.getDetachedLabels());
+
+        //The same labels are kept where the history is cleared, and that of the transaction only where it is not the label of an address it pays
+        BlockTransactionHashIndex returnedFromAddress = new BlockTransactionHashIndex(hash, 100, null, null, 0, 10_000);
+        returnedFromAddress.setLabel("rent (received)");
+        BlockTransactionHashIndex returnedEntered = new BlockTransactionHashIndex(hash, 100, null, null, 1, 20_000);
+        node.updateTransactionOutputs(wallet, Set.of(returnedFromAddress, returnedEntered));
+        Assertions.assertEquals(Status.FROZEN, returnedFromAddress.getStatus());
+        Assertions.assertEquals("deposit (received)", returnedEntered.getLabel());
+
+        wallet.clearHistory();
+        Assertions.assertEquals(Map.of(hash + ":0", "FROZEN", hash + "<1", "deposit (received)", hash + "<2", "rent (input)"), wallet.getDetachedLabels());
+
+        blockTransaction.setLabel("landlord");
+        wallet.updateTransactions(Map.of(hash, blockTransaction));
+        node.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(hash, 100, null, null, 0, 10_000)));
+        wallet.clearHistory();
+        Assertions.assertEquals("landlord", wallet.getDetachedLabels().get(hash.toString()));
+
+        //Labels stored for a transaction that is no longer held are those not taken from the address it pays
+        Sha256Hash other = Sha256Hash.wrap("5555555555555555555555555555555555555555555555555555555555555555");
+        Map<String, String> stored = new java.util.HashMap<>(Map.of(hash + "<0", "rent (change)", hash + "<1", "deposit (change)", hash + ">0", "rent (sent)",
+                other + "<0", "rent (received)"));
+        blockTransaction.setLabel("rent");
+        Assertions.assertTrue(wallet.detachLabels(Stream.of(blockTransaction), stored));
+        Assertions.assertEquals(Map.of(hash + "<1", "deposit (change)", hash + ">0", "rent (sent)", other + "<0", "rent (received)"), stored);
+        Assertions.assertFalse(wallet.detachLabels(Stream.of(blockTransaction, new BlockTransaction(other, 0, null, null, null)), stored));
+
+        blockTransaction.setLabel("landlord");
+        Assertions.assertTrue(wallet.detachLabels(Stream.of(blockTransaction), stored));
+        Assertions.assertEquals("landlord", stored.get(hash.toString()));
+
+        //Nothing is taken to be from an address where the address of one that is labelled was not stored
+        Iterator<WalletNode> nodes = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator();
+        nodes.next();
+        nodes.next().setLabel("savings");
+        stored = new java.util.HashMap<>(Map.of(hash + "<0", "rent (change)"));
+        blockTransaction.setLabel("rent");
+        Assertions.assertTrue(wallet.detachLabels(Stream.of(blockTransaction), stored));
+        Assertions.assertEquals(Map.of(hash + "<0", "rent (change)", hash.toString(), "rent"), stored);
+    }
+
+    @Test
+    public void labelOfTransactionPayingAddressesLabelledDifferentlyIsKept() throws MnemonicException {
+        Wallet wallet = getSingleSigWallet();
+        Iterator<WalletNode> nodes = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator();
+        WalletNode first = nodes.next();
+        WalletNode second = nodes.next();
+        first.setLabel("customer");
+        second.setLabel("payout");
+        first.getAddress();
+        second.getAddress();
+
+        //The label of the transaction is that of the second address it pays, where it would be given that of the first on returning
+        Transaction payment = new Transaction();
+        payment.addInput(Sha256Hash.wrap("4444444444444444444444444444444444444444444444444444444444444444"), 0, new Script(new byte[0]));
+        payment.addOutput(10_000, first.getOutputScript());
+        payment.addOutput(20_000, second.getOutputScript());
+        Sha256Hash hash = payment.getTxId();
+        for(int height : new int[] {0, 100}) {
+            BlockTransaction blockTransaction = new BlockTransaction(hash, height, null, null, payment);
+            blockTransaction.setLabel("payout");
+            wallet.updateTransactions(Map.of(hash, blockTransaction));
+            first.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(hash, height, null, null, 0, 10_000)));
+            second.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(hash, height, null, null, 1, 20_000)));
+
+            if(height == 0) {
+                first.updateTransactionOutputs(wallet, Collections.emptySet());
+                second.updateTransactionOutputs(wallet, Collections.emptySet());
+                Assertions.assertEquals(Set.of(hash), wallet.removeUnusedTransactions().keySet());
+            } else {
+                wallet.clearHistory();
+            }
+            Assertions.assertEquals(Map.of(hash.toString(), "payout"), wallet.getDetachedLabels(), "Height " + height);
+            wallet.getDetachedLabels().clear();
+        }
+
+        //It is not kept where every labelled address it pays has its label
+        first.setLabel("payout");
+        BlockTransaction blockTransaction = new BlockTransaction(hash, 0, null, null, payment);
+        blockTransaction.setLabel("payout");
+        wallet.updateTransactions(Map.of(hash, blockTransaction));
+        Assertions.assertEquals(Set.of(hash), wallet.removeUnusedTransactions().keySet());
+        Assertions.assertEquals(Map.of(), wallet.getDetachedLabels());
+    }
+
+    @Test
+    public void removesUnconfirmedTransactionsNoOutputRefersTo() throws MnemonicException {
+        Wallet wallet = getSingleSigWallet();
+        WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        node.setLabel("rent");
+
+        Map<String, BlockTransaction> blockTransactions = new java.util.HashMap<>();
+        for(String name : List.of("paying", "spending", "confirmed", "unused", "labelled", "fromAddress")) {
+            Transaction transaction = new Transaction();
+            transaction.addInput(Sha256Hash.wrap("3333333333333333333333333333333333333333333333333333333333333333"), blockTransactions.size(), new Script(new byte[0]));
+            transaction.addOutput(10_000, node.getOutputScript());
+            blockTransactions.put(name, new BlockTransaction(transaction.getTxId(), name.equals("confirmed") ? 100 : 0, null, null, transaction));
+            wallet.updateTransactions(Map.of(transaction.getTxId(), blockTransactions.get(name)));
+        }
+
+        blockTransactions.get("labelled").setLabel("deposit");
+        blockTransactions.get("fromAddress").setLabel("rent");
+        BlockTransactionHashIndex spentBy = new BlockTransactionHashIndex(blockTransactions.get("spending").getHash(), 0, null, null, 0, 10_000);
+        node.updateTransactionOutputs(wallet, Set.of(new BlockTransactionHashIndex(blockTransactions.get("paying").getHash(), 0, null, null, 0, 10_000, spentBy)));
+
+        Map<Sha256Hash, BlockTransaction> removed = wallet.removeUnusedTransactions();
+        Assertions.assertEquals(Set.of(blockTransactions.get("unused").getHash(), blockTransactions.get("labelled").getHash(), blockTransactions.get("fromAddress").getHash()),
+                removed.keySet());
+        Assertions.assertEquals(Set.of(blockTransactions.get("paying").getHash(), blockTransactions.get("spending").getHash(), blockTransactions.get("confirmed").getHash()),
+                wallet.getTransactions().keySet());
+        Assertions.assertEquals(Map.of(blockTransactions.get("labelled").getHashAsString(), "deposit"), wallet.getDetachedLabels());
+        Assertions.assertTrue(wallet.removeUnusedTransactions().isEmpty());
+
+        //A transaction removed takes its label again should it return
+        BlockTransaction returned = new BlockTransaction(blockTransactions.get("labelled").getHash(), 0, null, null, blockTransactions.get("labelled").getTransaction());
+        wallet.updateTransactions(Map.of(returned.getHash(), returned));
+        Assertions.assertEquals("deposit", returned.getLabel());
+
+        //An output of a purpose node is referred to as any other is
+        wallet.getNode(KeyPurpose.RECEIVE).getTransactionOutputs().add(new BlockTransactionHashIndex(returned.getHash(), 0, null, null, 0, 10_000));
+        Assertions.assertTrue(wallet.removeUnusedTransactions().isEmpty());
+        Assertions.assertTrue(wallet.getTransactions().containsKey(returned.getHash()));
+    }
+
+    @Test
+    public void outputsOfTransactionsNotHeldAreNotFromWallet() throws MnemonicException {
+        Wallet wallet = getSingleSigWallet();
+        WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+
+        Sha256Hash fundingTxid = Sha256Hash.wrap("1111111111111111111111111111111111111111111111111111111111111111");
+        Transaction payment = new Transaction();
+        payment.addInput(fundingTxid, 0, new Script(new byte[0]));
+        payment.addOutput(10_000, node.getOutputScript());
+
+        Transaction spend = new Transaction();
+        spend.addInput(payment.getTxId(), 0, new Script(new byte[0]));
+        spend.addOutput(9_000, node.getOutputScript());
+
+        //Spends an output the payment does not have
+        Transaction otherSpend = new Transaction();
+        otherSpend.addInput(payment.getTxId(), 1, new Script(new byte[0]));
+        otherSpend.addOutput(8_000, node.getOutputScript());
+
+        wallet.updateTransactions(Map.of(payment.getTxId(), new BlockTransaction(payment.getTxId(), 100, null, null, payment),
+                spend.getTxId(), new BlockTransaction(spend.getTxId(), 100, null, null, spend),
+                otherSpend.getTxId(), new BlockTransaction(otherSpend.getTxId(), 100, null, null, otherSpend)));
+        BlockTransactionHashIndex spentBy = new BlockTransactionHashIndex(spend.getTxId(), 100, null, null, 0, 10_000);
+        BlockTransactionHashIndex paymentTxo = new BlockTransactionHashIndex(payment.getTxId(), 100, null, null, 0, 10_000, spentBy);
+        BlockTransactionHashIndex spendUtxo = new BlockTransactionHashIndex(spend.getTxId(), 100, null, null, 0, 9_000);
+        BlockTransactionHashIndex otherSpendUtxo = new BlockTransactionHashIndex(otherSpend.getTxId(), 100, null, null, 0, 8_000);
+        node.updateTransactionOutputs(wallet, Set.of(paymentTxo, spendUtxo, otherSpendUtxo));
+
+        Assertions.assertTrue(wallet.allInputsFromWallet(spend.getTxId()));
+        Assertions.assertFalse(wallet.allInputsFromWallet(payment.getTxId()));
+        Assertions.assertFalse(wallet.allInputsFromWallet(otherSpend.getTxId()));
+
+        List<OutputGroup> outputGroups = wallet.getGroupedUtxos(List.of(new SpentTxoFilter()), 1.0d, 1.0d, false);
+        Assertions.assertEquals(2, outputGroups.size());
+        Assertions.assertTrue(outputGroups.stream().filter(group -> group.getUtxos().contains(spendUtxo)).findFirst().orElseThrow().isAllInputsFromWallet());
+        Assertions.assertFalse(outputGroups.stream().filter(group -> group.getUtxos().contains(otherSpendUtxo)).findFirst().orElseThrow().isAllInputsFromWallet());
+
+        long maxSpendable = wallet.getMaxSpendable(List.of(node.getAddress()), 1.0d, wallet.getSpendableUtxos());
+        Assertions.assertTrue(maxSpendable > 16_000 && maxSpendable < 17_000);
+
+        //The wallet holds neither the transaction funding the payment, nor that of a further output
+        wallet.updateTransactions(Map.of(fundingTxid, new BlockTransaction(fundingTxid, 100, null, null, null)));
+        BlockTransactionHashIndex fundingUtxo = new BlockTransactionHashIndex(fundingTxid, 100, null, null, 1, 7_000);
+        node.updateTransactionOutputs(wallet, Set.of(paymentTxo, spendUtxo, otherSpendUtxo, fundingUtxo));
+
+        Assertions.assertFalse(wallet.allInputsFromWallet(payment.getTxId()));
+        Assertions.assertFalse(wallet.allInputsFromWallet(fundingTxid));
+
+        outputGroups = wallet.getGroupedUtxos(List.of(new SpentTxoFilter()), 1.0d, 1.0d, false);
+        Assertions.assertEquals(3, outputGroups.size());
+        Assertions.assertTrue(outputGroups.stream().filter(group -> group.getUtxos().contains(spendUtxo)).findFirst().orElseThrow().isAllInputsFromWallet());
+        Assertions.assertFalse(outputGroups.stream().filter(group -> group.getUtxos().contains(fundingUtxo)).findFirst().orElseThrow().isAllInputsFromWallet());
+        Assertions.assertEquals(maxSpendable, wallet.getMaxSpendable(List.of(node.getAddress()), 1.0d, wallet.getSpendableUtxos()));
     }
 
     @Test
