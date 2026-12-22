@@ -248,7 +248,7 @@ public class ExtendedKey {
                 }
             }
 
-            return Network.get().getXpubHeader();
+            return privateKey ? Network.get().getXprvHeader() : Network.get().getXpubHeader();
         }
 
         private static Header getHeader(int header, boolean ignoreNetwork) {
