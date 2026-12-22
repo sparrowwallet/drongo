@@ -26,6 +26,7 @@ public class OutputDescriptor {
     private static final String CHECKSUM_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
     public static final Pattern XPUB_PATTERN = Pattern.compile("(\\[[^\\]]+\\])?(.(?:pub|prv)[^/\\,)]{100,112})(/[/\\d*'hH<>;]+)?");
+    private static final Pattern EXTENDED_KEY_TEXT_PATTERN = Pattern.compile("(?:pub|prv)[1-9A-HJ-NP-Za-km-z]{50}|sp(?:scan|spend)1[02-9ac-hj-np-z]{50}", Pattern.CASE_INSENSITIVE);
     private static final Pattern PUBKEY_PATTERN = Pattern.compile("(\\[[^\\]]+\\])?(0[23][0-9a-fA-F]{64})");
     private static final Pattern MULTI_PATTERN = Pattern.compile("multi\\(\\s*(\\d+)", Pattern.CASE_INSENSITIVE);
     public static final Pattern LEGACY_MULTI_PATTERN = Pattern.compile("(?<!sorted)multi\\(\\s*\\d+", Pattern.CASE_INSENSITIVE);
@@ -271,6 +272,23 @@ public class OutputDescriptor {
             throw new IllegalStateException("The descriptor does not derive its addresses on the standard receive and change chains (/0/*, /1/* or /<0;1>/*), "
                     + "so a wallet created from it would not have the same addresses.");
         }
+    }
+
+    /**
+     * Whether a wallet created from the other descriptor has the same addresses as one created from this descriptor. The order and origins of the keys are not compared, nor
+     * is which of the standard receive and change chains each descriptor is for. A multi() descriptor is taken to be sortedmulti(), as it is on import.
+     */
+    public boolean describesSameWallet(OutputDescriptor other) {
+        Wallet wallet = toWallet();
+        Wallet otherWallet = other.toWallet();
+        return wallet.getPolicyType() == otherWallet.getPolicyType() && wallet.getScriptType() == otherWallet.getScriptType()
+                && wallet.getDefaultPolicy().getNumSignaturesRequired() == otherWallet.getDefaultPolicy().getNumSignaturesRequired()
+                && wallet.getKeystores().size() == otherWallet.getKeystores().size() && getWalletKeys(wallet).equals(getWalletKeys(otherWallet));
+    }
+
+    private static Set<String> getWalletKeys(Wallet wallet) {
+        return wallet.getKeystores().stream().map(keystore -> wallet.getPolicyType() == PolicyType.SINGLE_SP ?
+                keystore.getSilentPaymentScanAddress().toKeyString() : keystore.getExtendedPublicKey().toString()).collect(Collectors.toSet());
     }
 
     public List<ChildNumber> getChildDerivation() {
@@ -726,6 +744,17 @@ public class OutputDescriptor {
         }
 
         return new IllegalArgumentException("Only single key and multisig descriptors are supported");
+    }
+
+    /**
+     * Whether the text contains an extended key or silent payments key anywhere within it, valid or not. Any non-ASCII characters are ignored.
+     */
+    public static boolean containsExtendedKey(String text) {
+        return EXTENDED_KEY_TEXT_PATTERN.matcher(text.replaceAll("[^\\x00-\\x7F]", "")).find();
+    }
+
+    public static boolean isDescriptor(String text) {
+        return ScriptType.fromDescriptor(text) != null || isSilentPaymentDescriptor(text);
     }
 
     public static boolean isSilentPaymentDescriptor(String descriptor) {

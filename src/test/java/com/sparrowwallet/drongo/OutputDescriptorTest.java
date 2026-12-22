@@ -645,4 +645,36 @@ public class OutputDescriptorTest {
         Assertions.assertEquals(STANDARD_TEST_XPUB, key.toString());
         Assertions.assertEquals("m/84'/0'/0'", descriptor.getKeyDerivation(key).getDerivationPath());
     }
+
+    @Test
+    public void describesSameWallet() {
+        String key = "[3442193e/48'/0'/0'/2']" + STANDARD_TEST_XPUB;
+        String otherKey = "[d34db33f/48'/0'/0'/2']" + OTHER_TEST_XPUB;
+        OutputDescriptor descriptor = OutputDescriptor.getOutputDescriptor("wsh(sortedmulti(2," + key + "/0/*," + otherKey + "/0/*))");
+        for(String same : new String[] {"wsh(sortedmulti(2," + key + "/1/*," + otherKey + "/1/*))", "wsh(sortedmulti(2," + key + "/<0;1>/*," + otherKey + "/<0;1>/*))",
+                "wsh(sortedmulti(2," + otherKey + "/1/*," + key + "/1/*))", "wsh(multi(2," + key + "/0/*," + otherKey + "/0/*))",
+                "wsh(sortedmulti(2," + STANDARD_TEST_XPUB + "," + OTHER_TEST_XPUB + "))"}) {
+            Assertions.assertTrue(descriptor.describesSameWallet(OutputDescriptor.getOutputDescriptor(same)), same);
+        }
+        for(String different : new String[] {"wsh(sortedmulti(1," + key + "/0/*," + otherKey + "/0/*))", "sh(wsh(sortedmulti(2," + key + "/0/*," + otherKey + "/0/*)))",
+                "wsh(" + key + "/0/*)", "wpkh(" + key + "/0/*)"}) {
+            Assertions.assertFalse(descriptor.describesSameWallet(OutputDescriptor.getOutputDescriptor(different)), different);
+        }
+
+        OutputDescriptor single = OutputDescriptor.getOutputDescriptor("wpkh(" + STANDARD_TEST_XPUB + ")");
+        Assertions.assertTrue(single.describesSameWallet(OutputDescriptor.getOutputDescriptor("wpkh(" + STANDARD_TEST_XPUB + "/1/*)")));
+        Assertions.assertFalse(single.describesSameWallet(OutputDescriptor.getOutputDescriptor("wpkh(" + OTHER_TEST_XPUB + ")")));
+        Assertions.assertFalse(single.describesSameWallet(OutputDescriptor.getOutputDescriptor("tr(" + STANDARD_TEST_XPUB + ")")));
+    }
+
+    @Test
+    public void containsExtendedKey() {
+        for(String text : new String[] {STANDARD_TEST_XPUB, "Key: [3442193e/84h/0h/0h]" + STANDARD_TEST_XPUB + "/0/*",
+                "xpub6\u2060" + STANDARD_TEST_XPUB.substring(5), "a zpub" + STANDARD_TEST_XPUB.substring(4), "xprv" + STANDARD_TEST_XPUB.substring(4)}) {
+            Assertions.assertTrue(OutputDescriptor.containsExtendedKey(text), text);
+        }
+        for(String text : new String[] {"", "Publication of the wallet", "tb1qpl9q2sgpew5vpxl2cqgxmk5024j87rlry9xgdd", "See https://example.com/pub", "wsh(sortedmulti(2,"}) {
+            Assertions.assertFalse(OutputDescriptor.containsExtendedKey(text), text);
+        }
+    }
 }

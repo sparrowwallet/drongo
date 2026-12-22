@@ -55,6 +55,29 @@ public class IOUtils {
     }
 
     /**
+     * Splits the text of a file into lines at each line feed only, allowing for a carriage return before it and a byte order mark at the start of the text.
+     * Any other control character except a tab is refused, as are the Unicode line and paragraph separators.
+     */
+    public static List<String> getLines(String text) {
+        List<String> lines = new ArrayList<>();
+        for(String line : (text.startsWith("\uFEFF") ? text.substring(1) : text).split("\n", -1)) {
+            if(line.endsWith("\r")) {
+                line = line.substring(0, line.length() - 1);
+            }
+            if(line.chars().anyMatch(c -> (Character.isISOControl(c) && c != '\t') || c == '\u2028' || c == '\u2029')) {
+                throw new IllegalArgumentException("This file contains unexpected control characters");
+            }
+            lines.add(line);
+        }
+
+        if(text.endsWith("\n")) {
+            lines.removeLast();
+        }
+
+        return lines;
+    }
+
+    /**
      * Lists the contents of a resource directory. Non-recursive.
      * Works for regular files, JARs, and Java modules.
      *
