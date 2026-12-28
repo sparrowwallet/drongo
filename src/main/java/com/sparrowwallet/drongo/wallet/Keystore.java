@@ -10,14 +10,10 @@ import com.sparrowwallet.drongo.crypto.*;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
 public class Keystore extends Persistable {
-    private static final Logger log = LoggerFactory.getLogger(Keystore.class);
-
     public static final String DEFAULT_LABEL = "Keystore 1";
     public static final int MAX_LABEL_LENGTH = 16;
 
@@ -230,6 +226,18 @@ public class Keystore extends Persistable {
     }
 
     public ECKey getKey(WalletNode walletNode) throws MnemonicException {
+        if(source == KeystoreSource.SW_PAYMENT_CODE) {
+            if(walletNode.getKeyPurpose() != KeyPurpose.RECEIVE) {
+                throw new IllegalArgumentException("Cannot get private key for non-receive chain");
+            }
+
+            try {
+                return getPaymentAddress(walletNode.getKeyPurpose(), walletNode.getIndex()).getReceiveECKey();
+            } catch(Exception e) {
+                throw new IllegalArgumentException("Cannot get private key at index " + walletNode.getIndex() + " for payment code " + externalPaymentCode, e);
+            }
+        }
+
         if(silentPaymentScanAddress != null && walletNode.getWallet().getPolicyType() == PolicyType.SINGLE_SP) {
             ECKey spendPrivKey = getSpendPrivateKey(Collections.emptyMap());
             byte[] tweak = walletNode.getSilentPaymentTweak();
@@ -242,21 +250,6 @@ public class Keystore extends Persistable {
             return spendPrivKey.addPrivate(ECKey.fromPrivate(tweak));
         }
 
-        if(source == KeystoreSource.SW_PAYMENT_CODE) {
-            try {
-                if(walletNode.getKeyPurpose() != KeyPurpose.RECEIVE) {
-                    throw new IllegalArgumentException("Cannot get private key for non-receive chain");
-                }
-
-                PaymentAddress paymentAddress = getPaymentAddress(walletNode.getKeyPurpose(), walletNode.getIndex());
-                return paymentAddress.getReceiveECKey();
-            } catch(IllegalArgumentException e) {
-                throw new IllegalArgumentException("Invalid payment code " + externalPaymentCode, e);
-            } catch(Exception e) {
-                log.error("Cannot get receive private key at index " + walletNode.getIndex() + " for payment code " + externalPaymentCode, e);
-            }
-        }
-
         ExtendedKey extendedPrivateKey = getExtendedPrivateKey();
         List<ChildNumber> derivation = new ArrayList<>();
         derivation.add(extendedPrivateKey.getKeyChildNumber());
@@ -265,6 +258,15 @@ public class Keystore extends Persistable {
     }
 
     public ECKey getPubKey(WalletNode walletNode) {
+        if(source == KeystoreSource.SW_PAYMENT_CODE) {
+            try {
+                PaymentAddress paymentAddress = getPaymentAddress(walletNode.getKeyPurpose(), walletNode.getIndex());
+                return walletNode.getKeyPurpose() == KeyPurpose.RECEIVE ? ECKey.fromPublicOnly(paymentAddress.getReceiveECKey()) : paymentAddress.getSendECKey();
+            } catch(Exception e) {
+                throw new IllegalArgumentException("Cannot get public key at index " + walletNode.getIndex() + " for payment code " + externalPaymentCode, e);
+            }
+        }
+
         if(silentPaymentScanAddress != null && walletNode.getWallet().getPolicyType() == PolicyType.SINGLE_SP) {
             ECKey spendKey = silentPaymentScanAddress.getSpendKey();
             byte[] tweak = walletNode.getSilentPaymentTweak();
@@ -276,17 +278,6 @@ public class Keystore extends Persistable {
             }
             ECKey tweakPoint = ECKey.fromPublicOnly(ECKey.fromPrivate(tweak));
             return spendKey.add(tweakPoint, true);
-        }
-
-        if(source == KeystoreSource.SW_PAYMENT_CODE) {
-            try {
-                PaymentAddress paymentAddress = getPaymentAddress(walletNode.getKeyPurpose(), walletNode.getIndex());
-                return walletNode.getKeyPurpose() == KeyPurpose.RECEIVE ? ECKey.fromPublicOnly(paymentAddress.getReceiveECKey()) : paymentAddress.getSendECKey();
-            } catch(IllegalArgumentException e) {
-                throw new IllegalArgumentException("Invalid payment code " + externalPaymentCode, e);
-            } catch(Exception e) {
-                log.error("Cannot get receive private key at index " + walletNode.getIndex() + " for payment code " + externalPaymentCode, e);
-            }
         }
 
         List<ChildNumber> derivation = new ArrayList<>();

@@ -1,8 +1,11 @@
 package com.sparrowwallet.drongo.wallet;
 
 import com.sparrowwallet.drongo.KeyDerivation;
+import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.crypto.DeterministicKey;
+import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.HDKeyDerivation;
+import com.sparrowwallet.drongo.policy.Policy;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.wallet.bip93.Codex32;
@@ -193,5 +196,41 @@ public class KeystoreTest {
         MasterPrivateExtendedKey testVector5MPEK = new MasterPrivateExtendedKey(testVector5Key);
         Keystore keystore5 = Keystore.fromMasterPrivateExtendedKey(testVector5MPEK, PolicyType.SINGLE_HD, KeyDerivation.parsePath("m"));
         Assertions.assertEquals("xprv9s21ZrQH143K4UYT4rP3TZVKKbmRVmfRqTx9mG2xCy2JYipZbkLV8rwvBXsUbEv9KQiUD7oED1Wyi9evZzUn2rqK9skRgPkNaAzyw3YrpJN", keystore5.getExtendedMasterPrivateKey().toString());
+    }
+
+    @Test
+    void paymentCodeKeystoreOnlyUsesBip47Key() throws MnemonicException {
+        Wallet wallet = seedWallet("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor");
+        Wallet contact = seedWallet("response seminar brave tip suit recall often sound stick owner lottery motion");
+        Wallet nestedWallet = wallet.addChildWallet(contact.getPaymentCode(), ScriptType.P2WPKH, "contact");
+        Keystore keystore = nestedWallet.getKeystores().getFirst();
+        WalletNode receiveNode = new WalletNode(nestedWallet, KeyPurpose.RECEIVE, 0);
+        WalletNode sendNode = new WalletNode(nestedWallet, KeyPurpose.SEND, 0);
+        ECKey receiveKey = keystore.getPubKey(receiveNode);
+        ECKey sendKey = keystore.getPubKey(sendNode);
+        Assertions.assertArrayEquals(receiveKey.getPubKey(), keystore.getKey(receiveNode).getPubKey());
+
+        Keystore otherKeystore = contact.getKeystores().getFirst();
+        keystore.setSeed(otherKeystore.getSeed());
+        keystore.setExtendedPublicKey(otherKeystore.getExtendedPublicKey());
+        Assertions.assertArrayEquals(receiveKey.getPubKey(), keystore.getPubKey(receiveNode).getPubKey());
+        Assertions.assertArrayEquals(sendKey.getPubKey(), keystore.getPubKey(sendNode).getPubKey());
+        Assertions.assertArrayEquals(receiveKey.getPubKey(), keystore.getKey(receiveNode).getPubKey());
+
+        keystore.setBip47ExtendedPrivateKey(null);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> keystore.getPubKey(receiveNode));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> keystore.getPubKey(sendNode));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> keystore.getKey(receiveNode));
+    }
+
+    private static Wallet seedWallet(String mnemonic) throws MnemonicException {
+        Wallet wallet = new Wallet();
+        wallet.setPolicyType(PolicyType.SINGLE_HD);
+        wallet.setScriptType(ScriptType.P2WPKH);
+        DeterministicSeed seed = new DeterministicSeed(mnemonic, "", 0, DeterministicSeed.Type.BIP39);
+        wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()));
+        wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
+
+        return wallet;
     }
 }
