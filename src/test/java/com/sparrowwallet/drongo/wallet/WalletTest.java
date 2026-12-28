@@ -1472,6 +1472,21 @@ public class WalletTest {
     }
 
     @Test
+    public void copyKeepsFrozenOutputs() throws Exception {
+        Wallet wallet = buildSigningWallet(ScriptType.P2WPKH, PolicyType.SINGLE_HD, 1);
+        Sha256Hash hash = Sha256Hash.wrap("1100000000000000000000000000000000000000000000000000000000000000");
+        BlockTransactionHashIndex frozen = new BlockTransactionHashIndex(hash, 100, null, null, 0, 10_000);
+        frozen.setStatus(Status.FROZEN);
+        BlockTransactionHashIndex unfrozen = new BlockTransactionHashIndex(hash, 100, null, null, 1, 10_000);
+        wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next().updateTransactionOutputs(wallet, Set.of(frozen, unfrozen));
+
+        List<BlockTransactionHashIndex> copied = List.copyOf(wallet.copy().getNode(KeyPurpose.RECEIVE).getChildren().iterator().next().getTransactionOutputs());
+        Assertions.assertEquals(List.of(frozen, unfrozen), copied);
+        Assertions.assertEquals(Status.FROZEN, copied.getFirst().getStatus());
+        Assertions.assertNull(copied.getLast().getStatus());
+    }
+
+    @Test
     public void copyCarriesExternalOutputLabelsWithAndWithoutHistory() throws Exception {
         Wallet wallet = buildSigningWallet(ScriptType.P2WPKH, PolicyType.SINGLE_HD, 1);
         HashIndex output = new HashIndex(Sha256Hash.wrap("1100000000000000000000000000000000000000000000000000000000000000"), 1);
